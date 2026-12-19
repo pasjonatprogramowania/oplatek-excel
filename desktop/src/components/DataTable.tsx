@@ -63,6 +63,19 @@ function safeFilePart(value: string): string {
 
 type SummaryOp = "suma" | "srednia" | "licz" | "puste" | "min" | "maks";
 
+const SUMMARY_LABELS: Record<SummaryOp, string> = {
+	suma: "Suma",
+	srednia: "Średnia",
+	licz: "Licz",
+	puste: "Puste",
+	min: "Min",
+	maks: "Maks",
+};
+
+function defaultSummaryOp(column: Column): SummaryOp {
+	return column.colType === "number" ? "suma" : "licz";
+}
+
 interface ColumnSummary {
 	value: string;
 	count: number;
@@ -150,8 +163,7 @@ export function DataTable({
 	const [pdfTemplateId, setPdfTemplateId] = useState(templates[0]?.id ?? "");
 	const [openAfterSave, setOpenAfterSave] = useState(true);
 	const [busy, setBusy] = useState(false);
-	const [summaryColumnId, setSummaryColumnId] = useState<string | null>(null);
-	const [summaryOp, setSummaryOp] = useState<SummaryOp>("suma");
+	const [summaryOps, setSummaryOps] = useState<Record<string, SummaryOp>>({});
 
 	const visibleRecords = useMemo(() => {
 		const query = search.trim().toLowerCase();
@@ -181,12 +193,6 @@ export function DataTable({
 		}
 		return rows;
 	}, [records, columns, search, sort]);
-
-	const summaryColumn =
-		columns.find((column) => column.id === summaryColumnId) ?? null;
-	const summary = summaryColumn
-		? summarize(visibleRecords, summaryColumn, summaryOp)
-		: null;
 
 	function navigate(cellId: string, direction: "up" | "down") {
 		const [recordId, columnId] = cellId.split(":");
@@ -455,7 +461,6 @@ export function DataTable({
 								{columns.map((column) => (
 									<td
 										key={column.id}
-										onFocusCapture={() => setSummaryColumnId(column.id)}
 										className="border-b border-slate-100 px-2 py-1.5 align-middle"
 									>
 										<CellEditor
@@ -496,45 +501,54 @@ export function DataTable({
 							</tr>
 						))}
 					</tbody>
+					<tfoot>
+						<tr>
+							<td className="sticky bottom-0 z-10 border-t border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-400">
+								Σ
+							</td>
+							{columns.map((column) => {
+								const op = summaryOps[column.id] ?? defaultSummaryOp(column);
+								const stats = summarize(visibleRecords, column, op);
+								const options: SummaryOp[] =
+									column.colType === "number"
+										? ["suma", "srednia", "licz", "puste", "min", "maks"]
+										: ["licz", "puste"];
+								return (
+									<td
+										key={column.id}
+										className="sticky bottom-0 z-10 border-t border-slate-200 bg-slate-50 px-2 py-1"
+									>
+										<div className="flex items-center gap-1">
+											<select
+												className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[11px] text-slate-600"
+												value={op}
+												onChange={(event) =>
+													setSummaryOps((current) => ({
+														...current,
+														[column.id]: event.target.value as SummaryOp,
+													}))
+												}
+												aria-label={`Podsumowanie kolumny ${column.label}`}
+											>
+												{options.map((option) => (
+													<option key={option} value={option}>
+														{SUMMARY_LABELS[option]}
+													</option>
+												))}
+											</select>
+											<span className="truncate text-xs font-semibold text-slate-800">
+												{stats.value}
+											</span>
+										</div>
+									</td>
+								);
+							})}
+							<td className="sticky bottom-0 z-10 border-t border-slate-200 bg-slate-50 px-2 py-1 text-right text-[11px] text-slate-400">
+								{visibleRecords.length} wierszy
+							</td>
+						</tr>
+					</tfoot>
 				</table>
-			</div>
-
-			<div className="flex flex-wrap items-center gap-3 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600">
-				<span className="font-medium text-slate-700">Podsumowanie</span>
-				{summaryColumn && summary ? (
-					<>
-						<span className="rounded bg-slate-100 px-1.5 py-0.5">
-							{summaryColumn.label}
-						</span>
-						<select
-							className="rounded border border-slate-300 bg-white px-1.5 py-1 text-xs text-slate-700"
-							value={summaryOp}
-							onChange={(event) =>
-								setSummaryOp(event.target.value as SummaryOp)
-							}
-							aria-label="Operacja podsumowania"
-						>
-							<option value="suma">Suma</option>
-							<option value="srednia">Średnia</option>
-							<option value="licz">Licz (niepuste)</option>
-							<option value="puste">Licz puste</option>
-							<option value="min">Min</option>
-							<option value="maks">Maks</option>
-						</select>
-						<span className="text-sm font-semibold text-slate-900">
-							{summary.value}
-						</span>
-						<span className="ml-auto">
-							Licz: {summary.count} · Puste: {summary.empty} · Wierszy:{" "}
-							{visibleRecords.length}
-						</span>
-					</>
-				) : (
-					<span>
-						Kliknij komórkę, aby zobaczyć sumę, średnią, liczbę i puste dla
-						kolumny.
-					</span>
-				)}
 			</div>
 
 			<p className="text-xs text-slate-400">
