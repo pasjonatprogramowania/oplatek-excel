@@ -22,3 +22,8 @@ tablet/ios/.symlinks/
 *.log
 .DS_Store
 Thumbs.db
+
+# Narzędzia i artefakty lokalne
+.serena/
+oplatek-dokument.pdf
+
