@@ -1,0 +1,27 @@
+name: oplatek_tablet
+description: Tabletowy pad do podpisu dla aplikacji Katalog opłatka (połączenie po lokalnym Wi-Fi).
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.9.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  material_ui: ^1.14.0
+  web_socket_channel: ^3.0.3
+  mobile_scanner: ^7.5.1
+  shared_preferences: ^2.5.6
+  wakelock_plus: ^1.8.2
+  flutter_local_notifications: ^23.2.0
+  uuid: ^4.7.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

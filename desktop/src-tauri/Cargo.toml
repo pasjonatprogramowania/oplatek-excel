@@ -1,0 +1,54 @@
+[package]
+name = "oplatek-desktop"
+version = "1.0.0"
+description = "Katalog wydanego opłatka — aplikacja desktopowa"
+authors = ["Oplatek Catalog"]
+edition = "2021"
+rust-version = "1.92"
+
+[lib]
+name = "oplatek_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+# Dokumentacja nie zawiera testów dokowych; rustdoc bywa niedostępny w toolchainie.
+doctest = false
+
+[[bin]]
+name = "oplatek-desktop"
+path = "src/main.rs"
+
+[[bin]]
+name = "ws_demo"
+path = "src/bin/ws_demo.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+rusqlite = { version = "0.44", features = ["bundled"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+base64 = "0.23"
+png = "0.18"
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+if-addrs = "0.16"
+local-ip-address = "0.6"
+hostname = "0.4"
+calamine = "0.40"
+rust_xlsxwriter = "0.106"
+csv = "1"
+typst = "0.15"
+typst-pdf = "0.15"
+typst-layout = "0.15"
+typst-as-lib = "0.18"
+
+[dev-dependencies]
+tempfile = "3"
+tokio-tungstenite = "0.30"

@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: #f6f7f9;
+  color: #0f172a;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Wspólne klasy przycisków i pól (biurowy, wysoki kontrast). */
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-red-500 disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .field {
+    @apply w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900 outline-none transition-colors focus:border-slate-500 focus:ring-1 focus:ring-slate-400;
+  }
+  .label {
+    @apply mb-1 block text-xs font-medium uppercase tracking-wide text-slate-500;
+  }
+}
+
+/* Podgląd Markdown w kreatorze dokumentu. */
+.md-preview h1 {
+  font-size: 1.5em;
+  font-weight: 700;
+  margin: 0.2em 0;
+}
+.md-preview h2 {
+  font-size: 1.25em;
+  font-weight: 700;
+  margin: 0.2em 0;
+}
+.md-preview h3 {
+  font-size: 1.1em;
+  font-weight: 600;
+  margin: 0.2em 0;
+}
+.md-preview p {
+  margin: 0.25em 0;
+}
+.md-preview ul,
+.md-preview ol {
+  margin: 0.25em 0;
+  padding-left: 1.4em;
+}
+.md-preview ul {
+  list-style: disc;
+}
+.md-preview ol {
+  list-style: decimal;
+}
+.md-preview strong {
+  font-weight: 700;
+}
+.md-preview em {
+  font-style: italic;
+}
+.md-preview a {
+  color: #1d4ed8;
+  text-decoration: underline;
+}
+.md-preview code {
+  background: #f1f5f9;
+  border-radius: 4px;
+  padding: 0.05em 0.3em;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.9em;
+}
+.md-preview hr {
+  border: 0;
+  border-top: 1px solid #cbd5e1;
+  margin: 0.6em 0;
+}
+
+/* Kartka dokumentu. */
+.paper-a4 {
+  width: 100%;
+  max-width: 794px;
+}
+.paper-a5 {
+  width: 100%;
+  max-width: 559px;
+}

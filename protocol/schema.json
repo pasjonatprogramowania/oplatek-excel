@@ -1,0 +1,279 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://oplatek.local/protocol/v1/schema.json",
+	"title": "Oplatek Catalog — protokół WebSocket v1",
+	"description": "Kontrakt wiadomości JSON wymienianych między aplikacją desktopową (serwer) a tabletem (klient) w lokalnej sieci Wi-Fi. Każda ramka to tekstowy JSON z polem type. Maksymalny rozmiar ramki: 2 MiB (2 097 152 bajty).",
+	"$comment": "Kierunek: AUTH, PING, PONG, SIGNATURE_SUBMITTED, SIGNATURE_CANCELLED — tablet -> desktop; AUTH_OK, AUTH_ERROR, PING, PONG, SIGNATURE_REQUEST, SIGNATURE_CANCEL_BY_HOST, SIGNATURE_ACK — desktop -> tablet.",
+	"oneOf": [
+		{
+			"$ref": "#/$defs/Auth"
+		},
+		{
+			"$ref": "#/$defs/AuthOk"
+		},
+		{
+			"$ref": "#/$defs/AuthError"
+		},
+		{
+			"$ref": "#/$defs/Ping"
+		},
+		{
+			"$ref": "#/$defs/Pong"
+		},
+		{
+			"$ref": "#/$defs/SignatureRequest"
+		},
+		{
+			"$ref": "#/$defs/SignatureCancelByHost"
+		},
+		{
+			"$ref": "#/$defs/SignatureSubmitted"
+		},
+		{
+			"$ref": "#/$defs/SignatureCancelled"
+		},
+		{
+			"$ref": "#/$defs/SignatureAck"
+		}
+	],
+	"$defs": {
+		"ProtocolVersion": {
+			"const": 1
+		},
+		"RequestId": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 64
+		},
+		"DeviceName": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 80
+		},
+		"HostName": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 120
+		},
+		"Auth": {
+			"title": "AUTH (tablet -> desktop)",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["type", "token", "device_name", "platform"],
+			"properties": {
+				"type": {
+					"const": "AUTH"
+				},
+				"token": {
+					"type": "string",
+					"minLength": 16,
+					"maxLength": 256
+				},
+				"device_name": {
+					"$ref": "#/$defs/DeviceName"
+				},
+				"platform": {
+					"type": "string",
+					"enum": ["android", "ios", "other"]
+				}
+			}
+		},
+		"AuthOk": {
+			"title": "AUTH_OK (desktop -> tablet)",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["type", "host_name", "protocol_version"],
+			"properties": {
+				"type": {
+					"const": "AUTH_OK"
+				},
+				"host_name": {
+					"$ref": "#/$defs/HostName"
+				},
+				"protocol_version": {
+					"$ref": "#/$defs/ProtocolVersion"
+				}
+			}
+		},
+		"AuthError": {
+			"title": "AUTH_ERROR (desktop -> tablet)",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["type", "code", "message"],
+			"properties": {
+				"type": {
+					"const": "AUTH_ERROR"
+				},
+				"code": {
+					"type": "string",
+					"enum": [
+						"invalid_token",
+						"protocol_version",
+						"malformed_message",
+						"unauthorized"
+					]
+				},
+				"message": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 500
+				}
+			}
+		},
+		"Ping": {
+			"title": "PING (dwukierunkowo)",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["type"],
+			"properties": {
+				"type": {
+					"const": "PING"
+				}
+			}
+		},
+		"Pong": {
+			"title": "PONG (dwukierunkowo)",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["type"],
+			"properties": {
+				"type": {
+					"const": "PONG"
+				}
+			}
+		},
+		"SignatureRequest": {
+			"title": "SIGNATURE_REQUEST (desktop -> tablet)",
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"type",
+				"request_id",
+				"record_id",
+				"column_id",
+				"title",
+				"subtitle"
+			],
+			"properties": {
+				"type": {
+					"const": "SIGNATURE_REQUEST"
+				},
+				"request_id": {
+					"$ref": "#/$defs/RequestId"
+				},
+				"record_id": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 64
+				},
+				"column_id": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 64
+				},
+				"title": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 200
+				},
+				"subtitle": {
+					"type": "string",
+					"maxLength": 500
+				}
+			}
+		},
+		"SignatureCancelByHost": {
+			"title": "SIGNATURE_CANCEL_BY_HOST (desktop -> tablet)",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["type", "request_id"],
+			"properties": {
+				"type": {
+					"const": "SIGNATURE_CANCEL_BY_HOST"
+				},
+				"request_id": {
+					"$ref": "#/$defs/RequestId"
+				}
+			}
+		},
+		"SignatureSubmitted": {
+			"title": "SIGNATURE_SUBMITTED (tablet -> desktop)",
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"type",
+				"request_id",
+				"image_png_base64",
+				"width",
+				"height",
+				"signed_at"
+			],
+			"properties": {
+				"type": {
+					"const": "SIGNATURE_SUBMITTED"
+				},
+				"request_id": {
+					"$ref": "#/$defs/RequestId"
+				},
+				"image_png_base64": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 1900000,
+					"contentEncoding": "base64",
+					"description": "Przezroczysty obraz PNG zakodowany w standardowym Base64 (bez prefiksu data:)."
+				},
+				"width": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 4096
+				},
+				"height": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 4096
+				},
+				"signed_at": {
+					"type": "string",
+					"format": "date-time",
+					"description": "Czas podpisania w formacie RFC 3339, np. 2026-12-19T14:30:00Z."
+				}
+			}
+		},
+		"SignatureCancelled": {
+			"title": "SIGNATURE_CANCELLED (tablet -> desktop)",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["type", "request_id"],
+			"properties": {
+				"type": {
+					"const": "SIGNATURE_CANCELLED"
+				},
+				"request_id": {
+					"$ref": "#/$defs/RequestId"
+				}
+			}
+		},
+		"SignatureAck": {
+			"title": "SIGNATURE_ACK (desktop -> tablet)",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["type", "request_id", "status"],
+			"properties": {
+				"type": {
+					"const": "SIGNATURE_ACK"
+				},
+				"request_id": {
+					"$ref": "#/$defs/RequestId"
+				},
+				"status": {
+					"type": "string",
+					"enum": ["ok", "error"]
+				},
+				"message": {
+					"type": "string",
+					"maxLength": 500
+				}
+			}
+		}
+	}
+}

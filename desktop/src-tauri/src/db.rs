@@ -1,0 +1,1048 @@
+//! Warstwa SQLite: migracje, kolumny, wiersze, podpisy, szablony, ustawienia.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use base64::Engine;
+use chrono::{Local, SecondsFormat, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::models::{
+    default_columns, default_template, slugify_label, Block, Column, ColumnType, PageSize, Record,
+    SignatureInfo, Template,
+};
+
+pub const MAX_LABEL_CHARS: usize = 80;
+pub const MAX_TEMPLATE_BLOCKS: usize = 200;
+
+/// Data i czas w formacie RFC 3339 (UTC).
+pub fn now_iso() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn db_err(err: rusqlite::Error) -> String {
+    format!("Błąd bazy danych: {err}")
+}
+
+fn validate_cell_value(value: &Value) -> Result<(), String> {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
+        _ => Err("Nieprawidłowa wartość komórki: dozwolone są tekst, liczba, wartość logiczna lub pusta.".into()),
+    }
+}
+
+fn validate_label(label: &str) -> Result<String, String> {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return Err("Nazwa kolumny nie może być pusta.".into());
+    }
+    if trimmed.chars().count() > MAX_LABEL_CHARS {
+        return Err(format!(
+            "Nazwa kolumny może mieć maksymalnie {MAX_LABEL_CHARS} znaków."
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn parse_values(values_json: &str) -> Result<Map<String, Value>, String> {
+    let value: Value =
+        serde_json::from_str(values_json).map_err(|e| format!("Uszkodzone dane wiersza: {e}"))?;
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err("Uszkodzone dane wiersza: oczekiwano obiektu JSON.".into()),
+    }
+}
+
+fn column_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Column> {
+    let col_type_str: String = row.get(3)?;
+    let col_type = ColumnType::parse(&col_type_str).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            3,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        )
+    })?;
+    Ok(Column {
+        id: row.get(0)?,
+        key: row.get(1)?,
+        label: row.get(2)?,
+        col_type,
+        position: row.get(4)?,
+        required: row.get::<_, i64>(5)? != 0,
+    })
+}
+
+fn template_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Template> {
+    let page_size_str: String = row.get(2)?;
+    let page_size = match page_size_str.as_str() {
+        "a4" => PageSize::A4,
+        "a5" => PageSize::A5,
+        other => {
+            return Err(rusqlite::Error::FromSqlConversionFailure(
+                2,
+                rusqlite::types::Type::Text,
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Nieznany rozmiar strony: {other}"),
+                )),
+            ))
+        }
+    };
+    let blocks_json: String = row.get(3)?;
+    let blocks: Vec<Block> = serde_json::from_str(&blocks_json).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            3,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Uszkodzone bloki szablonu: {e}"),
+            )),
+        )
+    })?;
+    Ok(Template {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        page_size,
+        blocks,
+        updated_at: row.get(4)?,
+    })
+}
+
+/// Generuje kryptograficznie losowy token sesji (256 bitów entropii, 64 znaki hex).
+fn generate_session_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+/// Katalog danych aplikacji (SQLite). Klonowalny uchwyt do jednego połączenia.
+#[derive(Clone)]
+pub struct Db {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl Db {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
+        if let Some(parent) = path.as_ref().parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Nie udało się utworzyć katalogu danych: {e}"))?;
+            }
+        }
+        let conn = Connection::open(path).map_err(db_err)?;
+        Self::from_conn(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self, String> {
+        let conn = Connection::open_in_memory().map_err(db_err)?;
+        Self::from_conn(conn)
+    }
+
+    fn from_conn(mut conn: Connection) -> Result<Self, String> {
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(db_err)?;
+        run_migrations(&mut conn)?;
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        db.seed()?;
+        Ok(db)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn seed(&self) -> Result<(), String> {
+        let mut conn = self.lock();
+        let seeded: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'seeded_v1'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if seeded.is_some() {
+            return Ok(());
+        }
+        let tx = conn.transaction().map_err(db_err)?;
+        let columns_count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM columns", [], |r| r.get(0))
+            .map_err(db_err)?;
+        if columns_count == 0 {
+            for col in default_columns() {
+                tx.execute(
+                    "INSERT INTO columns (id, \"key\", label, col_type, position, required) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![col.id, col.key, col.label, col.col_type.as_str(), col.position, col.required as i64],
+                )
+                .map_err(db_err)?;
+            }
+        }
+        let templates_count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM templates", [], |r| r.get(0))
+            .map_err(db_err)?;
+        if templates_count == 0 {
+            let tpl = default_template();
+            let blocks_json =
+                serde_json::to_string(&tpl.blocks).map_err(|e| format!("Błąd szablonu: {e}"))?;
+            tx.execute(
+                "INSERT INTO templates (id, name, page_size, blocks_json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![tpl.id, tpl.name, "a4", blocks_json, now_iso()],
+            )
+            .map_err(db_err)?;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('session_token', ?1)",
+            params![generate_session_token()],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES ('seeded_v1', '1')",
+            [],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    // ---------- Ustawienia / token ----------
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn session_token(&self) -> Result<String, String> {
+        if let Some(token) = self.get_setting("session_token")? {
+            if !token.is_empty() {
+                return Ok(token);
+            }
+        }
+        let token = generate_session_token();
+        self.set_setting("session_token", &token)?;
+        Ok(token)
+    }
+
+    // ---------- Kolumny ----------
+
+    pub fn list_columns(&self) -> Result<Vec<Column>, String> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT id, \"key\", label, col_type, position, required FROM columns ORDER BY position ASC, rowid ASC")
+            .map_err(db_err)?;
+        let rows = stmt.query_map([], column_from_row).map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(db_err)?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_column(&self, id: &str) -> Result<Column, String> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT id, \"key\", label, col_type, position, required FROM columns WHERE id = ?1",
+            params![id],
+            column_from_row,
+        )
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(|| "Nie znaleziono kolumny o podanym identyfikatorze.".to_string())
+    }
+
+    pub fn add_column(
+        &self,
+        label: &str,
+        col_type: ColumnType,
+        required: bool,
+    ) -> Result<Column, String> {
+        let label = validate_label(label)?;
+        let conn = self.lock();
+        let existing_keys: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT \"key\" FROM columns")
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(db_err)?;
+            let mut keys = Vec::new();
+            for row in rows {
+                keys.push(row.map_err(db_err)?);
+            }
+            keys
+        };
+        let base = slugify_label(&label);
+        let mut key = base.clone();
+        let mut suffix = 2;
+        while existing_keys.iter().any(|k| k == &key) {
+            key = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        let next_position: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM columns",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let col = Column {
+            id: Uuid::new_v4().to_string(),
+            key,
+            label,
+            col_type,
+            position: next_position,
+            required,
+        };
+        conn.execute(
+            "INSERT INTO columns (id, \"key\", label, col_type, position, required) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![col.id, col.key, col.label, col.col_type.as_str(), col.position, col.required as i64],
+        )
+        .map_err(db_err)?;
+        Ok(col)
+    }
+
+    pub fn update_column(
+        &self,
+        id: &str,
+        label: Option<String>,
+        col_type: Option<ColumnType>,
+        required: Option<bool>,
+    ) -> Result<Column, String> {
+        let mut col = self.get_column(id)?;
+        if let Some(label) = label {
+            col.label = validate_label(&label)?;
+        }
+        if let Some(col_type) = col_type {
+            col.col_type = col_type;
+        }
+        if let Some(required) = required {
+            col.required = required;
+        }
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE columns SET label = ?1, col_type = ?2, required = ?3 WHERE id = ?4",
+            params![
+                col.label,
+                col.col_type.as_str(),
+                col.required as i64,
+                col.id
+            ],
+        )
+        .map_err(db_err)?;
+        Ok(col)
+    }
+
+    pub fn delete_column(&self, id: &str) -> Result<(), String> {
+        let conn = self.lock();
+        let changed = conn
+            .execute("DELETE FROM columns WHERE id = ?1", params![id])
+            .map_err(db_err)?;
+        if changed == 0 {
+            return Err("Nie znaleziono kolumny o podanym identyfikatorze.".into());
+        }
+        Ok(())
+    }
+
+    pub fn reorder_columns(&self, ids: &[String]) -> Result<Vec<Column>, String> {
+        let mut conn = self.lock();
+        let current: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT id FROM columns").map_err(db_err)?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(db_err)?;
+            let mut ids = Vec::new();
+            for row in rows {
+                ids.push(row.map_err(db_err)?);
+            }
+            ids
+        };
+        let mut sorted_current = current.clone();
+        let mut sorted_new = ids.to_vec();
+        sorted_current.sort();
+        sorted_new.sort();
+        if sorted_current != sorted_new {
+            return Err("Lista kolumn nie zgadza się z bieżącym zestawem kolumn.".into());
+        }
+        let tx = conn.transaction().map_err(db_err)?;
+        for (index, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE columns SET position = ?1 WHERE id = ?2",
+                params![index as i64, id],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        drop(conn);
+        self.list_columns()
+    }
+
+    // ---------- Wiersze ----------
+
+    fn load_signatures_for_record(
+        conn: &Connection,
+        record_id: &str,
+    ) -> Result<HashMap<String, SignatureInfo>, String> {
+        let mut stmt = conn
+            .prepare("SELECT column_id, png_blob, signed_at FROM signatures WHERE record_id = ?1")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![record_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+        let engine = base64::engine::general_purpose::STANDARD;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (column_id, blob, signed_at) = row.map_err(db_err)?;
+            let data_url = format!("data:image/png;base64,{}", engine.encode(&blob));
+            map.insert(
+                column_id.clone(),
+                SignatureInfo {
+                    record_id: record_id.to_string(),
+                    column_id,
+                    signed_at,
+                    data_url,
+                },
+            );
+        }
+        Ok(map)
+    }
+
+    fn load_record(conn: &Connection, id: &str) -> Result<Record, String> {
+        let row = conn
+            .query_row(
+                "SELECT id, values_json, created_at, updated_at FROM records WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| "Nie znaleziono wiersza o podanym identyfikatorze.".to_string())?;
+        Ok(Record {
+            id: row.0,
+            values: parse_values(&row.1)?,
+            signatures: Self::load_signatures_for_record(conn, id)?,
+            created_at: row.2,
+            updated_at: row.3,
+        })
+    }
+
+    pub fn get_record(&self, id: &str) -> Result<Record, String> {
+        let conn = self.lock();
+        Self::load_record(&conn, id)
+    }
+
+    pub fn list_records(&self) -> Result<Vec<Record>, String> {
+        let conn = self.lock();
+        let mut signatures: HashMap<String, HashMap<String, SignatureInfo>> = HashMap::new();
+        {
+            let engine = base64::engine::general_purpose::STANDARD;
+            let mut stmt = conn
+                .prepare("SELECT record_id, column_id, png_blob, signed_at FROM signatures")
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(db_err)?;
+            for row in rows {
+                let (record_id, column_id, blob, signed_at) = row.map_err(db_err)?;
+                let data_url = format!("data:image/png;base64,{}", engine.encode(&blob));
+                signatures.entry(record_id.clone()).or_default().insert(
+                    column_id.clone(),
+                    SignatureInfo {
+                        record_id,
+                        column_id,
+                        signed_at,
+                        data_url,
+                    },
+                );
+            }
+        }
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, values_json, created_at, updated_at FROM records ORDER BY rowid ASC",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, values_json, created_at, updated_at) = row.map_err(db_err)?;
+            let signatures = signatures.remove(&id).unwrap_or_default();
+            out.push(Record {
+                id,
+                values: parse_values(&values_json)?,
+                signatures,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Tworzy wiersz. `apply_defaults` wypełnia kolumny daty dzisiejszą datą (UI); import go wyłącza.
+    pub fn create_record(
+        &self,
+        values: Option<Map<String, Value>>,
+        apply_defaults: bool,
+    ) -> Result<Record, String> {
+        let columns = self.list_columns()?;
+        let mut clean = Map::new();
+        if let Some(vals) = values {
+            for col in &columns {
+                if col.col_type == ColumnType::Signature {
+                    continue;
+                }
+                if let Some(value) = vals.get(&col.id) {
+                    validate_cell_value(value)?;
+                    if !value.is_null() {
+                        clean.insert(col.id.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        if apply_defaults {
+            let now = Local::now();
+            for col in &columns {
+                if clean.contains_key(&col.id) {
+                    continue;
+                }
+                match col.col_type {
+                    ColumnType::Date => {
+                        clean.insert(
+                            col.id.clone(),
+                            Value::String(now.format("%Y-%m-%d").to_string()),
+                        );
+                    }
+                    ColumnType::Datetime => {
+                        clean.insert(
+                            col.id.clone(),
+                            Value::String(now.format("%Y-%m-%dT%H:%M").to_string()),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let id = Uuid::new_v4().to_string();
+        let now = now_iso();
+        let values_json = serde_json::to_string(&Value::Object(clean))
+            .map_err(|e| format!("Błąd zapisu wiersza: {e}"))?;
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO records (id, values_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, values_json, now, now],
+        )
+        .map_err(db_err)?;
+        Self::load_record(&conn, &id)
+    }
+
+    pub fn update_record(&self, id: &str, values: Map<String, Value>) -> Result<Record, String> {
+        let columns = self.list_columns()?;
+        let mut conn = self.lock();
+        let existing = Self::load_record(&conn, id)?;
+        let mut merged = existing.values;
+        for (column_id, value) in values {
+            let Some(col) = columns.iter().find(|c| c.id == column_id) else {
+                continue;
+            };
+            if col.col_type == ColumnType::Signature {
+                continue;
+            }
+            validate_cell_value(&value)?;
+            if value.is_null() {
+                merged.remove(&col.id);
+            } else {
+                merged.insert(col.id.clone(), value);
+            }
+        }
+        let values_json = serde_json::to_string(&Value::Object(merged))
+            .map_err(|e| format!("Błąd zapisu wiersza: {e}"))?;
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "UPDATE records SET values_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![values_json, now_iso(), id],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        drop(conn);
+        self.get_record(id)
+    }
+
+    pub fn delete_record(&self, id: &str) -> Result<(), String> {
+        let conn = self.lock();
+        let changed = conn
+            .execute("DELETE FROM records WHERE id = ?1", params![id])
+            .map_err(db_err)?;
+        if changed == 0 {
+            return Err("Nie znaleziono wiersza o podanym identyfikatorze.".into());
+        }
+        Ok(())
+    }
+
+    // ---------- Podpisy ----------
+
+    pub fn save_signature(
+        &self,
+        record_id: &str,
+        column_id: &str,
+        png_blob: &[u8],
+        signed_at: &str,
+    ) -> Result<(), String> {
+        let column = self.get_column(column_id)?;
+        if column.col_type != ColumnType::Signature {
+            return Err("Wybrana kolumna nie jest kolumną podpisu.".into());
+        }
+        let conn = self.lock();
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM records WHERE id = ?1)",
+                params![record_id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if !exists {
+            return Err("Nie znaleziono wiersza o podanym identyfikatorze.".into());
+        }
+        conn.execute(
+            "INSERT INTO signatures (id, record_id, column_id, png_blob, signed_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(record_id, column_id) DO UPDATE SET png_blob = excluded.png_blob, signed_at = excluded.signed_at",
+            params![Uuid::new_v4().to_string(), record_id, column_id, png_blob, signed_at],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn clear_signature(&self, record_id: &str, column_id: &str) -> Result<bool, String> {
+        let conn = self.lock();
+        let changed = conn
+            .execute(
+                "DELETE FROM signatures WHERE record_id = ?1 AND column_id = ?2",
+                params![record_id, column_id],
+            )
+            .map_err(db_err)?;
+        Ok(changed > 0)
+    }
+
+    pub fn clear_all_signatures(&self) -> Result<usize, String> {
+        let conn = self.lock();
+        let changed = conn.execute("DELETE FROM signatures", []).map_err(db_err)?;
+        Ok(changed)
+    }
+
+    /// Surowa mapa podpisów wiersza: column_id -> (png, signed_at).
+    pub fn signature_blobs(
+        &self,
+        record_id: &str,
+    ) -> Result<HashMap<String, (Vec<u8>, String)>, String> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT column_id, png_blob, signed_at FROM signatures WHERE record_id = ?1")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![record_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (column_id, blob, signed_at) = row.map_err(db_err)?;
+            map.insert(column_id, (blob, signed_at));
+        }
+        Ok(map)
+    }
+
+    pub fn signature_blob(
+        &self,
+        record_id: &str,
+        column_id: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT png_blob FROM signatures WHERE record_id = ?1 AND column_id = ?2",
+            params![record_id, column_id],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()
+        .map_err(db_err)
+    }
+
+    // ---------- Szablony ----------
+
+    pub fn list_templates(&self) -> Result<Vec<Template>, String> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT id, name, page_size, blocks_json, updated_at FROM templates ORDER BY rowid ASC")
+            .map_err(db_err)?;
+        let rows = stmt.query_map([], template_from_row).map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(db_err)?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_template(&self, id: &str) -> Result<Template, String> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT id, name, page_size, blocks_json, updated_at FROM templates WHERE id = ?1",
+            params![id],
+            template_from_row,
+        )
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(|| "Nie znaleziono szablonu dokumentu.".to_string())
+    }
+
+    pub fn save_template(&self, mut template: Template) -> Result<Template, String> {
+        let name = template.name.trim().to_string();
+        if name.is_empty() {
+            return Err("Nazwa szablonu nie może być pusta.".into());
+        }
+        if name.chars().count() > 120 {
+            return Err("Nazwa szablonu może mieć maksymalnie 120 znaków.".into());
+        }
+        if template.blocks.len() > MAX_TEMPLATE_BLOCKS {
+            return Err(format!(
+                "Szablon może zawierać maksymalnie {MAX_TEMPLATE_BLOCKS} bloków."
+            ));
+        }
+        template.name = name;
+        if template.id.trim().is_empty() {
+            template.id = Uuid::new_v4().to_string();
+        }
+        template.updated_at = now_iso();
+        let page_size = match template.page_size {
+            PageSize::A4 => "a4",
+            PageSize::A5 => "a5",
+        };
+        let blocks_json = serde_json::to_string(&template.blocks)
+            .map_err(|e| format!("Błąd zapisu szablonu: {e}"))?;
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO templates (id, name, page_size, blocks_json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, page_size = excluded.page_size, blocks_json = excluded.blocks_json, updated_at = excluded.updated_at",
+            params![template.id, template.name, page_size, blocks_json, template.updated_at],
+        )
+        .map_err(db_err)?;
+        Ok(template)
+    }
+
+    pub fn delete_template(&self, id: &str) -> Result<(), String> {
+        let conn = self.lock();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM templates", [], |r| r.get(0))
+            .map_err(db_err)?;
+        if count <= 1 {
+            return Err("Nie można usunąć jedynego szablonu.".into());
+        }
+        let changed = conn
+            .execute("DELETE FROM templates WHERE id = ?1", params![id])
+            .map_err(db_err)?;
+        if changed == 0 {
+            return Err("Nie znaleziono szablonu dokumentu.".into());
+        }
+        Ok(())
+    }
+}
+
+fn run_migrations(conn: &mut Connection) -> Result<(), String> {
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(db_err)?;
+    if version < 1 {
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS columns (
+                id TEXT PRIMARY KEY,
+                \"key\" TEXT NOT NULL UNIQUE,
+                label TEXT NOT NULL,
+                col_type TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                required INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS records (
+                id TEXT PRIMARY KEY,
+                values_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS signatures (
+                id TEXT PRIMARY KEY,
+                record_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+                column_id TEXT NOT NULL REFERENCES columns(id) ON DELETE CASCADE,
+                png_blob BLOB NOT NULL,
+                signed_at TEXT NOT NULL,
+                UNIQUE(record_id, column_id)
+            );
+            CREATE TABLE IF NOT EXISTS templates (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                page_size TEXT NOT NULL,
+                blocks_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            PRAGMA user_version = 1;",
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_png() -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, 2, 2);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[255u8; 16]).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn migrations_and_default_columns_seeded() {
+        let db = Db::open_in_memory().unwrap();
+        let cols = db.list_columns().unwrap();
+        let labels: Vec<&str> = cols.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, vec!["Imię", "Nazwisko", "Ile", "Kiedy", "Podpis"]);
+        let types: Vec<ColumnType> = cols.iter().map(|c| c.col_type).collect();
+        assert_eq!(
+            types,
+            vec![
+                ColumnType::Text,
+                ColumnType::Text,
+                ColumnType::Number,
+                ColumnType::Date,
+                ColumnType::Signature
+            ]
+        );
+        let tpls = db.list_templates().unwrap();
+        assert_eq!(tpls.len(), 1);
+        assert_eq!(tpls[0].name, "Potwierdzenie wydania opłatka");
+        assert!(!db.session_token().unwrap().is_empty());
+        assert_eq!(db.session_token().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn dynamic_columns_keep_stable_key_and_id() {
+        let db = Db::open_in_memory().unwrap();
+        let col = db.add_column("Żółć Gęślą", ColumnType::Text, true).unwrap();
+        assert_eq!(col.key, "zolc_gesla");
+        let renamed = db
+            .update_column(&col.id, Some("Nowa nazwa".into()), None, None)
+            .unwrap();
+        assert_eq!(renamed.id, col.id);
+        assert_eq!(renamed.key, "zolc_gesla");
+        assert_eq!(renamed.label, "Nowa nazwa");
+        // kolizja klucza
+        let col2 = db
+            .add_column("Nowa nazwa", ColumnType::Number, false)
+            .unwrap();
+        assert_eq!(col2.key, "nowa_nazwa");
+        assert_ne!(col2.key, renamed.key);
+        // reorder
+        let mut ids: Vec<String> = db
+            .list_columns()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        ids.reverse();
+        let reordered = db.reorder_columns(&ids).unwrap();
+        assert_eq!(reordered.first().unwrap().id, ids[0]);
+        assert!(db.reorder_columns(&["nieistnieje".into()]).is_err());
+        // delete
+        db.delete_column(&col2.id).unwrap();
+        assert!(db.get_column(&col2.id).is_err());
+    }
+
+    #[test]
+    fn record_signature_roundtrip_and_manual_clear() {
+        let db = Db::open_in_memory().unwrap();
+        let mut values = Map::new();
+        values.insert("imie".into(), json!("Jan"));
+        values.insert("nazwisko".into(), json!("Kowalski"));
+        values.insert("ile".into(), json!(2));
+        let rec = db.create_record(Some(values), true).unwrap();
+        assert_eq!(rec.values.get("imie"), Some(&json!("Jan")));
+        assert!(rec.values.get("kiedy").unwrap().as_str().unwrap().len() == 10);
+        assert_eq!(rec.values.get("podpis"), None);
+
+        let png = sample_png();
+        db.save_signature(&rec.id, "podpis", &png, "2026-12-19T14:30:00Z")
+            .unwrap();
+        let loaded = db.get_record(&rec.id).unwrap();
+        assert!(loaded
+            .signatures
+            .get("podpis")
+            .unwrap()
+            .data_url
+            .starts_with("data:image/png;base64,"));
+        assert_eq!(
+            loaded.signatures["podpis"].signed_at,
+            "2026-12-19T14:30:00Z"
+        );
+        assert_eq!(db.signature_blob(&rec.id, "podpis").unwrap().unwrap(), png);
+
+        // aktualizacja podpisu nadpisuje, nie duplikuje
+        db.save_signature(&rec.id, "podpis", &png, "2026-12-19T15:00:00Z")
+            .unwrap();
+        assert_eq!(
+            db.get_record(&rec.id).unwrap().signatures["podpis"].signed_at,
+            "2026-12-19T15:00:00Z"
+        );
+
+        // ręczne czyszczenie
+        assert!(db.clear_signature(&rec.id, "podpis").unwrap());
+        assert!(db.get_record(&rec.id).unwrap().signatures.is_empty());
+
+        // usunięcie wiersza kaskaduje podpis
+        db.save_signature(&rec.id, "podpis", &png, "2026-12-19T15:00:00Z")
+            .unwrap();
+        db.delete_record(&rec.id).unwrap();
+        assert!(db.signature_blob(&rec.id, "podpis").unwrap().is_none());
+        assert!(db.get_record(&rec.id).is_err());
+
+        // nie można zapisać podpisu w kolumnie tekstowej
+        let rec2 = db.create_record(None, false).unwrap();
+        assert!(db
+            .save_signature(&rec2.id, "imie", &png, "2026-12-19T15:00:00Z")
+            .is_err());
+    }
+
+    #[test]
+    fn clear_all_signatures_and_foreign_key_on_column_delete() {
+        let db = Db::open_in_memory().unwrap();
+        let r1 = db.create_record(None, false).unwrap();
+        let r2 = db.create_record(None, false).unwrap();
+        let png = sample_png();
+        db.save_signature(&r1.id, "podpis", &png, "2026-12-19T14:30:00Z")
+            .unwrap();
+        db.save_signature(&r2.id, "podpis", &png, "2026-12-19T14:31:00Z")
+            .unwrap();
+        assert_eq!(db.clear_all_signatures().unwrap(), 2);
+        assert!(db.signature_blobs(&r1.id).unwrap().is_empty());
+
+        let extra = db
+            .add_column("Podpis 2", ColumnType::Signature, false)
+            .unwrap();
+        db.save_signature(&r1.id, &extra.id, &png, "2026-12-19T14:30:00Z")
+            .unwrap();
+        db.delete_column(&extra.id).unwrap();
+        assert!(db.signature_blob(&r1.id, &extra.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn templates_crud_and_last_template_protection() {
+        let db = Db::open_in_memory().unwrap();
+        let tpls = db.list_templates().unwrap();
+        assert_eq!(tpls.len(), 1);
+        assert!(db.delete_template(&tpls[0].id).is_err());
+
+        let mut t = tpls[0].clone();
+        t.id = String::new();
+        t.name = "  Nowy szablon  ".into();
+        t.page_size = PageSize::A5;
+        t.blocks = vec![Block::Spacer {
+            id: "s1".into(),
+            height_mm: 12.0,
+        }];
+        let saved = db.save_template(t).unwrap();
+        assert!(!saved.id.is_empty());
+        assert_eq!(saved.name, "Nowy szablon");
+        assert_eq!(db.list_templates().unwrap().len(), 2);
+        let fetched = db.get_template(&saved.id).unwrap();
+        assert_eq!(fetched.page_size, PageSize::A5);
+        assert_eq!(fetched.blocks, saved.blocks);
+        db.delete_template(&saved.id).unwrap();
+        assert_eq!(db.list_templates().unwrap().len(), 1);
+
+        let mut bad = tpls[0].clone();
+        bad.name = "   ".into();
+        assert!(db.save_template(bad).is_err());
+    }
+
+    #[test]
+    fn record_update_filters_unknown_and_null_removes() {
+        let db = Db::open_in_memory().unwrap();
+        let rec = db.create_record(None, false).unwrap();
+        let mut patch = Map::new();
+        patch.insert("imie".into(), json!("Żaneta"));
+        patch.insert("nieznana".into(), json!("x"));
+        patch.insert("podpis".into(), json!("x"));
+        let updated = db.update_record(&rec.id, patch.clone()).unwrap();
+        assert_eq!(updated.values.get("imie"), Some(&json!("Żaneta")));
+        assert_eq!(updated.values.get("nieznana"), None);
+        assert_eq!(updated.values.get("podpis"), None);
+
+        let mut clear = Map::new();
+        clear.insert("imie".into(), Value::Null);
+        let cleared = db.update_record(&rec.id, clear).unwrap();
+        assert_eq!(cleared.values.get("imie"), None);
+
+        let mut invalid = Map::new();
+        invalid.insert("imie".into(), json!({"x": 1}));
+        assert!(db.update_record(&rec.id, invalid).is_err());
+    }
+}

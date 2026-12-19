@@ -1,0 +1,1016 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+	DndContext,
+	PointerSensor,
+	closestCenter,
+	useSensor,
+	useSensors,
+	type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+	SortableContext,
+	useSortable,
+	verticalListSortingStrategy,
+	arrayMove,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import DOMPurify from "dompurify";
+import { marked } from "marked";
+import {
+	Columns2,
+	GripVertical,
+	Minus,
+	PenLine,
+	Plus,
+	Save,
+	Space,
+	Trash2,
+	Type,
+	Variable as VariableIcon,
+} from "lucide-react";
+import { api } from "../api";
+import type {
+	Align,
+	Block,
+	BlockKind,
+	Column,
+	RecordRow,
+	Template,
+} from "../types";
+import { ConfirmDialog } from "./ui";
+import type { ToastKind } from "./ui";
+
+interface TemplateEditorProps {
+	templates: Template[];
+	columns: Column[];
+	records: RecordRow[];
+	toast: (message: string, kind?: ToastKind) => void;
+	onTemplatesChanged: () => Promise<void>;
+}
+
+const PX_PER_MM = 3.78;
+
+const KIND_META: Record<BlockKind, { label: string; icon: typeof Type }> = {
+	markdown: { label: "Markdown / Tekst", icon: Type },
+	variable: { label: "Zmienna", icon: VariableIcon },
+	signature: { label: "Podpis", icon: PenLine },
+	spacer: { label: "Odstęp", icon: Space },
+	separator: { label: "Separator", icon: Minus },
+	columns2: { label: "2 kolumny", icon: Columns2 },
+};
+
+function newBlock(kind: BlockKind, columnId: string | null = null): Block {
+	const id = crypto.randomUUID();
+	switch (kind) {
+		case "markdown":
+			return {
+				kind,
+				id,
+				text: "",
+				align: "left",
+				marginTopMm: 0,
+				marginBottomMm: 0,
+				fontSizePt: 11,
+			};
+		case "variable":
+			return {
+				kind,
+				id,
+				columnId,
+				label: "",
+				align: "left",
+				marginTopMm: 0,
+				marginBottomMm: 0,
+				fontSizePt: 11,
+			};
+		case "signature":
+			return {
+				kind,
+				id,
+				columnId,
+				caption: "",
+				align: "left",
+				marginTopMm: 0,
+				marginBottomMm: 0,
+				widthMm: 70,
+			};
+		case "spacer":
+			return { kind, id, heightMm: 10 };
+		case "separator":
+			return { kind, id, marginTopMm: 2, marginBottomMm: 2 };
+		case "columns2":
+			return {
+				kind,
+				id,
+				leftColumnId: null,
+				rightColumnId: columnId,
+				leftCaption: "",
+				rightCaption: "",
+				marginTopMm: 2,
+				marginBottomMm: 0,
+				fontSizePt: 11,
+			};
+	}
+}
+
+function displayValue(column: Column, record: RecordRow | undefined): string {
+	if (!record) return "";
+	const value = record.values[column.id];
+	if (value === null || value === undefined) return "";
+	if (typeof value === "boolean") return value ? "tak" : "nie";
+	if (column.colType === "datetime") return String(value).replace("T", " ");
+	return String(value);
+}
+
+function interpolate(
+	text: string,
+	columns: Column[],
+	record: RecordRow | undefined,
+): string {
+	return text.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (match, key: string) => {
+		const column = columns.find(
+			(item) =>
+				item.key === key ||
+				item.id === key ||
+				item.label.toLowerCase() === key.toLowerCase(),
+		);
+		if (!column) return match;
+		if (column.colType === "signature")
+			return record?.signatures[column.id] ? "[podpis]" : "";
+		return displayValue(column, record);
+	});
+}
+
+function markdownHtml(
+	text: string,
+	columns: Column[],
+	record: RecordRow | undefined,
+): string {
+	const raw = marked.parse(interpolate(text, columns, record), {
+		async: false,
+	}) as string;
+	return DOMPurify.sanitize(raw);
+}
+
+/** Kreator dokumentu: paleta bloków, kartka z drag & drop oraz inspektor właściwości. */
+export function TemplateEditor({
+	templates,
+	columns,
+	records,
+	toast,
+	onTemplatesChanged,
+}: TemplateEditorProps) {
+	const [selectedId, setSelectedId] = useState<string | null>(
+		templates[0]?.id ?? null,
+	);
+	const [draft, setDraft] = useState<Template | null>(null);
+	const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
+	const [previewRecordId, setPreviewRecordId] = useState<string>(
+		records[0]?.id ?? "",
+	);
+	const [toDelete, setToDelete] = useState<Template | null>(null);
+	const [saving, setSaving] = useState(false);
+	const sensors = useSensors(
+		useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+	);
+
+	useEffect(() => {
+		const template =
+			templates.find((item) => item.id === selectedId) ?? templates[0];
+		if (template) {
+			setDraft(structuredClone(template));
+			setSelectedId(template.id);
+			setSelectedBlockId(template.blocks[0]?.id ?? null);
+		}
+	}, [selectedId, templates]);
+
+	useEffect(() => {
+		if (!previewRecordId && records[0]) setPreviewRecordId(records[0].id);
+	}, [records, previewRecordId]);
+
+	const previewRecord = useMemo(
+		() => records.find((record) => record.id === previewRecordId) ?? records[0],
+		[records, previewRecordId],
+	);
+	const selectedBlock =
+		draft?.blocks.find((block) => block.id === selectedBlockId) ?? null;
+	const signatureColumns = columns.filter(
+		(column) => column.colType === "signature",
+	);
+
+	function updateDraft(patch: Partial<Template>) {
+		setDraft((current) => (current ? { ...current, ...patch } : current));
+	}
+
+	function updateBlock(id: string, patch: Partial<Block>) {
+		setDraft((current) =>
+			current
+				? {
+						...current,
+						blocks: current.blocks.map((block) =>
+							block.id === id ? ({ ...block, ...patch } as Block) : block,
+						),
+					}
+				: current,
+		);
+	}
+
+	function addBlock(kind: BlockKind, columnId: string | null = null) {
+		setDraft((current) => {
+			if (!current) return current;
+			const block = newBlock(kind, columnId);
+			const index = selectedBlockId
+				? current.blocks.findIndex((item) => item.id === selectedBlockId)
+				: -1;
+			const blocks = [...current.blocks];
+			blocks.splice(index >= 0 ? index + 1 : blocks.length, 0, block);
+			setSelectedBlockId(block.id);
+			return { ...current, blocks };
+		});
+	}
+
+	function deleteBlock(id: string) {
+		setDraft((current) => {
+			if (!current) return current;
+			const blocks = current.blocks.filter((block) => block.id !== id);
+			if (selectedBlockId === id) setSelectedBlockId(blocks[0]?.id ?? null);
+			return { ...current, blocks };
+		});
+	}
+
+	function insertVariable(key: string) {
+		const column = columns.find((item) => item.key === key);
+		if (selectedBlock?.kind === "markdown") {
+			const element = document.getElementById(
+				"md-editor-textarea",
+			) as HTMLTextAreaElement | null;
+			const text = selectedBlock.text;
+			const start = element?.selectionStart ?? text.length;
+			const end = element?.selectionEnd ?? text.length;
+			const snippet = `{{${key}}}`;
+			updateBlock(selectedBlock.id, {
+				text: text.slice(0, start) + snippet + text.slice(end),
+			});
+			requestAnimationFrame(() => {
+				element?.focus();
+				element?.setSelectionRange(
+					start + snippet.length,
+					start + snippet.length,
+				);
+			});
+		} else {
+			addBlock("variable", column?.id ?? null);
+		}
+	}
+
+	function onDragEnd(event: DragEndEvent) {
+		const { active, over } = event;
+		if (!over || active.id === over.id) return;
+		setDraft((current) => {
+			if (!current) return current;
+			const oldIndex = current.blocks.findIndex(
+				(block) => block.id === active.id,
+			);
+			const newIndex = current.blocks.findIndex(
+				(block) => block.id === over.id,
+			);
+			if (oldIndex < 0 || newIndex < 0) return current;
+			return {
+				...current,
+				blocks: arrayMove(current.blocks, oldIndex, newIndex),
+			};
+		});
+	}
+
+	async function saveTemplate() {
+		if (!draft) return;
+		setSaving(true);
+		try {
+			const saved = await api.saveTemplate(draft);
+			setSelectedId(saved.id);
+			await onTemplatesChanged();
+			toast("Szablon został zapisany.", "success");
+		} catch (error) {
+			toast(String(error), "error");
+		} finally {
+			setSaving(false);
+		}
+	}
+
+	async function deleteTemplate() {
+		if (!toDelete) return;
+		const template = toDelete;
+		setToDelete(null);
+		try {
+			await api.deleteTemplate(template.id);
+			setSelectedId(null);
+			await onTemplatesChanged();
+			toast("Szablon został usunięty.", "success");
+		} catch (error) {
+			toast(String(error), "error");
+		}
+	}
+
+	function startNewTemplate() {
+		const template: Template = {
+			id: "",
+			name: "Nowy szablon",
+			pageSize: "a4",
+			blocks: [newBlock("markdown")],
+			updatedAt: "",
+		};
+		setDraft(template);
+		setSelectedId(null);
+		setSelectedBlockId(template.blocks[0]?.id ?? null);
+	}
+
+	if (!draft) {
+		return (
+			<div className="p-6 text-slate-500">
+				Brak szablonów. Odczekaj chwilę i spróbuj ponownie.
+			</div>
+		);
+	}
+
+	return (
+		<div className="flex h-full flex-col gap-3 p-4">
+			<div className="flex flex-wrap items-center gap-2">
+				<select
+					className="field w-64"
+					value={selectedId ?? ""}
+					onChange={(event) => setSelectedId(event.target.value || null)}
+				>
+					{selectedId === null && (
+						<option value="">Nowy szablon (niezapisany)</option>
+					)}
+					{templates.map((template) => (
+						<option key={template.id} value={template.id}>
+							{template.name}
+						</option>
+					))}
+				</select>
+				<input
+					className="field w-64"
+					value={draft.name}
+					onChange={(event) => updateDraft({ name: event.target.value })}
+					placeholder="Nazwa szablonu"
+				/>
+				<select
+					className="field w-32"
+					value={draft.pageSize}
+					onChange={(event) =>
+						updateDraft({
+							pageSize: event.target.value as Template["pageSize"],
+						})
+					}
+				>
+					<option value="a4">A4</option>
+					<option value="a5">A5</option>
+				</select>
+				<div className="mx-1 h-5 w-px bg-slate-300" />
+				<select
+					className="field w-64"
+					value={previewRecord?.id ?? ""}
+					onChange={(event) => setPreviewRecordId(event.target.value)}
+				>
+					{records.length === 0 && (
+						<option value="">Brak wierszy do podglądu</option>
+					)}
+					{records.map((record) => (
+						<option key={record.id} value={record.id}>
+							{columns
+								.filter((column) => column.colType === "text")
+								.map((column) => displayValue(column, record))
+								.filter(Boolean)
+								.slice(0, 2)
+								.join(" ") || record.id.slice(0, 8)}
+						</option>
+					))}
+				</select>
+				<div className="ml-auto flex gap-2">
+					<button className="btn-secondary" onClick={startNewTemplate}>
+						<Plus className="h-4 w-4" /> Nowy
+					</button>
+					<button
+						className="btn-secondary text-red-700 hover:bg-red-50"
+						onClick={() => setToDelete(draft)}
+						disabled={templates.length <= 1 || !selectedId}
+						title={
+							templates.length <= 1
+								? "Nie można usunąć jedynego szablonu."
+								: undefined
+						}
+					>
+						<Trash2 className="h-4 w-4" /> Usuń
+					</button>
+					<button
+						className="btn-primary"
+						onClick={saveTemplate}
+						disabled={saving}
+					>
+						<Save className="h-4 w-4" />{" "}
+						{saving ? "Zapisywanie…" : "Zapisz szablon"}
+					</button>
+				</div>
+			</div>
+
+			<div className="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)_300px] gap-3">
+				{/* Lewy panel: paleta bloków + zmienne */}
+				<aside className="flex flex-col gap-3 overflow-auto rounded-lg border border-slate-200 bg-white p-3">
+					<div>
+						<p className="label">Bloki</p>
+						<div className="flex flex-col gap-1">
+							{(Object.keys(KIND_META) as BlockKind[]).map((kind) => {
+								const Icon = KIND_META[kind].icon;
+								return (
+									<button
+										key={kind}
+										className="btn-secondary justify-start"
+										onClick={() => addBlock(kind)}
+									>
+										<Icon className="h-4 w-4" /> {KIND_META[kind].label}
+									</button>
+								);
+							})}
+						</div>
+					</div>
+					<div>
+						<p className="label">Zmienne z tabeli</p>
+						<p className="mb-1 text-xs text-slate-500">
+							Kliknij, aby wstawić {"{{zmienna}}"} do zaznaczonego bloku
+							Markdown.
+						</p>
+						<div className="flex flex-col gap-1">
+							{columns.map((column) => (
+								<button
+									key={column.id}
+									className="flex items-center justify-between rounded-md border border-slate-200 px-2 py-1 text-left text-sm hover:bg-slate-50"
+									onClick={() => insertVariable(column.key)}
+									title={`{{${column.key}}}`}
+								>
+									<span className="truncate">{column.label}</span>
+									<code className="ml-2 shrink-0 text-[10px] text-slate-400">{`{{${column.key}}}`}</code>
+								</button>
+							))}
+						</div>
+					</div>
+				</aside>
+
+				{/* Środek: kartka dokumentu z drag & drop */}
+				<div className="overflow-auto rounded-lg border border-slate-200 bg-slate-100 p-6">
+					<div
+						className={`mx-auto bg-white shadow-md ring-1 ring-slate-200 ${draft.pageSize === "a4" ? "paper-a4" : "paper-a5"}`}
+						style={{
+							padding: "18mm 20mm",
+							minHeight: draft.pageSize === "a4" ? 900 : 640,
+						}}
+					>
+						<DndContext
+							sensors={sensors}
+							collisionDetection={closestCenter}
+							onDragEnd={onDragEnd}
+						>
+							<SortableContext
+								items={draft.blocks.map((block) => block.id)}
+								strategy={verticalListSortingStrategy}
+							>
+								<div className="flex flex-col">
+									{draft.blocks.length === 0 && (
+										<p className="py-16 text-center text-sm text-slate-400">
+											Pusta kartka. Dodaj blok z palety po lewej stronie.
+										</p>
+									)}
+									{draft.blocks.map((block) => (
+										<SortableBlock
+											key={block.id}
+											block={block}
+											selected={block.id === selectedBlockId}
+											onSelect={() => setSelectedBlockId(block.id)}
+											onDelete={() => deleteBlock(block.id)}
+										>
+											<BlockPreview
+												block={block}
+												columns={columns}
+												record={previewRecord}
+											/>
+										</SortableBlock>
+									))}
+								</div>
+							</SortableContext>
+						</DndContext>
+					</div>
+				</div>
+
+				{/* Prawy panel: inspektor */}
+				<aside className="overflow-auto rounded-lg border border-slate-200 bg-white p-3">
+					<p className="label">Właściwości bloku</p>
+					{selectedBlock ? (
+						<Inspector
+							block={selectedBlock}
+							columns={columns}
+							signatureColumns={signatureColumns}
+							onChange={(patch) => updateBlock(selectedBlock.id, patch)}
+							onDelete={() => deleteBlock(selectedBlock.id)}
+						/>
+					) : (
+						<p className="text-sm text-slate-500">
+							Zaznacz blok na kartce, aby edytować jego właściwości.
+						</p>
+					)}
+				</aside>
+			</div>
+
+			{toDelete && (
+				<ConfirmDialog
+					title="Usunąć szablon?"
+					message={`Szablon „${toDelete.name}” zostanie usunięty. Dokumenty już wygenerowane jako PDF pozostaną bez zmian.`}
+					confirmLabel="Usuń szablon"
+					danger
+					onCancel={() => setToDelete(null)}
+					onConfirm={deleteTemplate}
+				/>
+			)}
+		</div>
+	);
+}
+
+function SortableBlock({
+	block,
+	selected,
+	onSelect,
+	onDelete,
+	children,
+}: {
+	block: Block;
+	selected: boolean;
+	onSelect: () => void;
+	onDelete: () => void;
+	children: React.ReactNode;
+}) {
+	const {
+		attributes,
+		listeners,
+		setNodeRef,
+		transform,
+		transition,
+		isDragging,
+	} = useSortable({ id: block.id });
+	const style = {
+		transform: CSS.Transform.toString(transform),
+		transition,
+		opacity: isDragging ? 0.5 : 1,
+	};
+	return (
+		<div
+			ref={setNodeRef}
+			style={style}
+			onClick={onSelect}
+			className={`group relative my-1 cursor-pointer rounded-md px-2 py-1 ring-1 ring-transparent transition-all hover:ring-slate-300 ${
+				selected ? "ring-2 ring-slate-500" : ""
+			}`}
+		>
+			<div className="absolute -left-1 top-1/2 flex -translate-y-1/2 flex-col gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+				<button
+					className="cursor-grab rounded bg-white p-0.5 text-slate-400 shadow ring-1 ring-slate-200"
+					{...attributes}
+					{...listeners}
+					aria-label="Przenieś blok"
+				>
+					<GripVertical className="h-3.5 w-3.5" />
+				</button>
+				<button
+					className="rounded bg-white p-0.5 text-red-500 shadow ring-1 ring-slate-200"
+					onClick={(event) => {
+						event.stopPropagation();
+						onDelete();
+					}}
+					aria-label="Usuń blok"
+				>
+					<Trash2 className="h-3.5 w-3.5" />
+				</button>
+			</div>
+			{children}
+		</div>
+	);
+}
+
+function BlockPreview({
+	block,
+	columns,
+	record,
+}: {
+	block: Block;
+	columns: Column[];
+	record: RecordRow | undefined;
+}) {
+	const marginStyle = {
+		marginTop: "marginTopMm" in block ? block.marginTopMm * PX_PER_MM : 0,
+		marginBottom:
+			"marginBottomMm" in block ? block.marginBottomMm * PX_PER_MM : 0,
+	};
+	const columnById = (id: string | null) =>
+		columns.find((column) => column.id === id);
+
+	switch (block.kind) {
+		case "markdown":
+			return (
+				<div
+					className="md-preview text-slate-900"
+					style={{
+						...marginStyle,
+						textAlign: block.align,
+						fontSize: block.fontSizePt * 1.333,
+					}}
+					dangerouslySetInnerHTML={{
+						__html: markdownHtml(
+							block.text || "*Pusty blok tekstowy*",
+							columns,
+							record,
+						),
+					}}
+				/>
+			);
+		case "variable": {
+			const column = columnById(block.columnId);
+			return (
+				<div
+					style={{
+						...marginStyle,
+						textAlign: block.align,
+						fontSize: block.fontSizePt * 1.333,
+					}}
+					className="text-slate-900"
+				>
+					{block.label}
+					<strong>{column ? displayValue(column, record) || "…" : "…"}</strong>
+				</div>
+			);
+		}
+		case "signature": {
+			const column = columnById(block.columnId);
+			const signature = column ? record?.signatures[column.id] : undefined;
+			return (
+				<div style={{ ...marginStyle, textAlign: block.align }}>
+					<div
+						className="inline-flex flex-col items-center"
+						style={{ width: block.widthMm * PX_PER_MM }}
+					>
+						{signature ? (
+							<img
+								src={signature.dataUrl}
+								alt="Podpis"
+								className="h-16 w-full object-contain"
+							/>
+						) : (
+							<div className="h-12 w-full border-b border-dotted border-slate-500" />
+						)}
+						{block.caption && (
+							<span className="mt-1 text-[10px] text-slate-500">
+								{block.caption}
+							</span>
+						)}
+					</div>
+				</div>
+			);
+		}
+		case "spacer":
+			return (
+				<div
+					className="flex items-center justify-center rounded border border-dashed border-slate-300 text-[10px] text-slate-400"
+					style={{ height: Math.max(block.heightMm * PX_PER_MM, 12) }}
+				>
+					odstęp {block.heightMm} mm
+				</div>
+			);
+		case "separator":
+			return <hr style={marginStyle} className="border-slate-300" />;
+		case "columns2": {
+			const left = columnById(block.leftColumnId);
+			const right = columnById(block.rightColumnId);
+			const renderSide = (column: Column | undefined, caption: string) => (
+				<div>
+					{caption && (
+						<div className="text-[9px] text-slate-500">{caption}</div>
+					)}
+					{column?.colType === "signature" ? (
+						record?.signatures[column.id] ? (
+							<img
+								src={record.signatures[column.id].dataUrl}
+								alt="Podpis"
+								className="h-12 max-w-full object-contain"
+							/>
+						) : (
+							<div className="mt-4 w-32 border-b border-dotted border-slate-500" />
+						)
+					) : (
+						<div className="text-slate-900">
+							{column ? displayValue(column, record) || "…" : "…"}
+						</div>
+					)}
+				</div>
+			);
+			return (
+				<div
+					style={{ ...marginStyle, fontSize: block.fontSizePt * 1.333 }}
+					className="grid grid-cols-2 gap-4"
+				>
+					{renderSide(left, block.leftCaption)}
+					{renderSide(right, block.rightCaption)}
+				</div>
+			);
+		}
+	}
+}
+
+function Inspector({
+	block,
+	columns,
+	signatureColumns,
+	onChange,
+	onDelete,
+}: {
+	block: Block;
+	columns: Column[];
+	signatureColumns: Column[];
+	onChange: (patch: Partial<Block>) => void;
+	onDelete: () => void;
+}) {
+	return (
+		<div className="flex flex-col gap-3">
+			<div className="flex items-center justify-between">
+				<span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+					{KIND_META[block.kind].label}
+				</span>
+				<button
+					className="btn-ghost !p-1 text-red-600 hover:bg-red-50"
+					onClick={onDelete}
+					aria-label="Usuń blok"
+				>
+					<Trash2 className="h-4 w-4" />
+				</button>
+			</div>
+
+			{block.kind === "markdown" && (
+				<>
+					<div>
+						<label className="label" htmlFor="md-editor-textarea">
+							Treść Markdown
+						</label>
+						<textarea
+							id="md-editor-textarea"
+							className="field min-h-32 font-mono text-xs"
+							rows={8}
+							value={block.text}
+							onChange={(event) => onChange({ text: event.target.value })}
+							placeholder={"# Tytuł\\nDzień dobry **{{imie}}**"}
+						/>
+						<p className="mt-1 text-[11px] leading-snug text-slate-500">
+							Obsługiwane: # nagłówki, **pogrubienie**, *kursywa*, listy, ---
+							oraz zmienne {"{{klucz}}"}.
+						</p>
+					</div>
+					<NumberField
+						label="Rozmiar fontu (pt)"
+						value={block.fontSizePt}
+						min={6}
+						max={48}
+						step={0.5}
+						onChange={(value) => onChange({ fontSizePt: value })}
+					/>
+				</>
+			)}
+
+			{block.kind === "variable" && (
+				<>
+					<ColumnSelect
+						label="Kolumna"
+						columns={columns}
+						value={block.columnId}
+						onChange={(value) => onChange({ columnId: value })}
+					/>
+					<TextField
+						label="Etykieta przed wartością"
+						value={block.label}
+						onChange={(value) => onChange({ label: value })}
+						placeholder="np. Ilość: "
+					/>
+					<NumberField
+						label="Rozmiar fontu (pt)"
+						value={block.fontSizePt}
+						min={6}
+						max={48}
+						step={0.5}
+						onChange={(value) => onChange({ fontSizePt: value })}
+					/>
+				</>
+			)}
+
+			{block.kind === "signature" && (
+				<>
+					<ColumnSelect
+						label="Kolumna podpisu"
+						columns={signatureColumns}
+						value={block.columnId}
+						onChange={(value) => onChange({ columnId: value })}
+					/>
+					<TextField
+						label="Podpis pod linią"
+						value={block.caption}
+						onChange={(value) => onChange({ caption: value })}
+						placeholder="np. Podpis odbiorcy"
+					/>
+					<NumberField
+						label="Szerokość (mm)"
+						value={block.widthMm}
+						min={15}
+						max={160}
+						step={1}
+						onChange={(value) => onChange({ widthMm: value })}
+					/>
+				</>
+			)}
+
+			{block.kind === "spacer" && (
+				<NumberField
+					label="Wysokość odstępu (mm)"
+					value={block.heightMm}
+					min={0}
+					max={250}
+					step={1}
+					onChange={(value) => onChange({ heightMm: value })}
+				/>
+			)}
+
+			{block.kind === "columns2" && (
+				<>
+					<ColumnSelect
+						label="Lewa kolumna"
+						columns={columns}
+						value={block.leftColumnId}
+						onChange={(value) => onChange({ leftColumnId: value })}
+					/>
+					<TextField
+						label="Podpis lewej"
+						value={block.leftCaption}
+						onChange={(value) => onChange({ leftCaption: value })}
+					/>
+					<ColumnSelect
+						label="Prawa kolumna"
+						columns={columns}
+						value={block.rightColumnId}
+						onChange={(value) => onChange({ rightColumnId: value })}
+					/>
+					<TextField
+						label="Podpis prawej"
+						value={block.rightCaption}
+						onChange={(value) => onChange({ rightCaption: value })}
+					/>
+					<NumberField
+						label="Rozmiar fontu (pt)"
+						value={block.fontSizePt}
+						min={6}
+						max={36}
+						step={0.5}
+						onChange={(value) => onChange({ fontSizePt: value })}
+					/>
+				</>
+			)}
+
+			{"align" in block && (
+				<div>
+					<span className="label">Wyrównanie</span>
+					<div className="flex gap-1">
+						{(["left", "center", "right"] as Align[]).map((align) => (
+							<button
+								key={align}
+								className={`flex-1 rounded-md border px-2 py-1 text-xs ${
+									block.align === align
+										? "border-slate-500 bg-slate-900 text-white"
+										: "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+								}`}
+								onClick={() => onChange({ align })}
+							>
+								{align === "left"
+									? "Lewo"
+									: align === "center"
+										? "Środek"
+										: "Prawo"}
+							</button>
+						))}
+					</div>
+				</div>
+			)}
+
+			{"marginTopMm" in block && (
+				<div className="grid grid-cols-2 gap-2">
+					<NumberField
+						label="Margines górny (mm)"
+						value={block.marginTopMm}
+						min={0}
+						max={80}
+						step={1}
+						onChange={(value) => onChange({ marginTopMm: value })}
+					/>
+					<NumberField
+						label="Margines dolny (mm)"
+						value={block.marginBottomMm}
+						min={0}
+						max={80}
+						step={1}
+						onChange={(value) => onChange({ marginBottomMm: value })}
+					/>
+				</div>
+			)}
+		</div>
+	);
+}
+
+function TextField({
+	label,
+	value,
+	onChange,
+	placeholder,
+}: {
+	label: string;
+	value: string;
+	onChange: (value: string) => void;
+	placeholder?: string;
+}) {
+	return (
+		<div>
+			<span className="label">{label}</span>
+			<input
+				className="field"
+				value={value}
+				onChange={(event) => onChange(event.target.value)}
+				placeholder={placeholder}
+			/>
+		</div>
+	);
+}
+
+function NumberField({
+	label,
+	value,
+	min,
+	max,
+	step,
+	onChange,
+}: {
+	label: string;
+	value: number;
+	min: number;
+	max: number;
+	step: number;
+	onChange: (value: number) => void;
+}) {
+	return (
+		<div>
+			<span className="label">{label}</span>
+			<input
+				className="field"
+				type="number"
+				value={Number.isFinite(value) ? value : 0}
+				min={min}
+				max={max}
+				step={step}
+				onChange={(event) => {
+					const parsed = Number(event.target.value);
+					onChange(
+						Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : 0,
+					);
+				}}
+			/>
+		</div>
+	);
+}
+
+function ColumnSelect({
+	label,
+	columns,
+	value,
+	onChange,
+}: {
+	label: string;
+	columns: Column[];
+	value: string | null;
+	onChange: (value: string | null) => void;
+}) {
+	return (
+		<div>
+			<span className="label">{label}</span>
+			<select
+				className="field"
+				value={value ?? ""}
+				onChange={(event) => onChange(event.target.value || null)}
+			>
+				<option value="">— wybierz kolumnę —</option>
+				{columns.map((column) => (
+					<option key={column.id} value={column.id}>
+						{column.label} ({column.key})
+					</option>
+				))}
+			</select>
+		</div>
+	);
+}

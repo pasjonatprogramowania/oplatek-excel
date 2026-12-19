@@ -1,0 +1,24 @@
+# Rust / Tauri
+desktop/src-tauri/target/
+desktop/src-tauri/gen/schemas/
+
+# Node
+desktop/node_modules/
+desktop/dist/
+
+# Flutter
+tablet/build/
+tablet/.dart_tool/
+tablet/.flutter-plugins-dependencies
+tablet/android/.gradle/
+tablet/android/local.properties
+tablet/ios/Pods/
+tablet/ios/.symlinks/
+*.iml
+
+# Lokalne dane i logi
+*.db
+*.db-journal
+*.log
+.DS_Store
+Thumbs.db
