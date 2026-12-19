@@ -2,21 +2,17 @@
   <title id="title">Oplatek Pad — ikona aplikacji tabletowej</title>
   <rect width="512" height="512" rx="112" fill="#0B0B0D" />
   <circle cx="248" cy="276" r="146" fill="none" stroke="#F2F2F5" stroke-width="13" />
-  <!-- odręczny podpis wewnątrz koła, bez dotykania krawędzi -->
-  <g transform="translate(248 276) scale(0.68) translate(-248 -276)">
-    <path
-      d="M160 296C176 250 204 256 198 284C194 306 176 302 188 282C200 262 224 256 232 278C240 298 228 312 244 305C260 298 256 274 272 270C286 266 290 290 304 286C320 281 322 262 344 254"
-      fill="none"
-      stroke="#FFB86B"
-      stroke-width="16"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-    />
-    <!-- grot pióra na końcu podpisu -->
-    <g>
-      <path d="M344 254l58-46 14 14-46 58z" fill="#F2F2F5" />
-      <circle cx="374" cy="228" r="8" fill="#0B0B0D" />
-      <path d="M344 254l24-14" stroke="#0B0B0D" stroke-width="5" stroke-linecap="round" />
-    </g>
+  <path
+    d="M126 306c40-58 70 22 112-10 30-24 46 20 76 4 22-12 38-10 62-26"
+    fill="none"
+    stroke="#FFB86B"
+    stroke-width="16"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <g transform="rotate(28 372 190)">
+    <path d="M372 132l34 40-34 78-34-78z" fill="#F2F2F5" />
+    <line x1="372" y1="196" x2="372" y2="248" stroke="#0B0B0D" stroke-width="6" />
+    <circle cx="372" cy="186" r="9" fill="#0B0B0D" />
   </g>
 </svg>

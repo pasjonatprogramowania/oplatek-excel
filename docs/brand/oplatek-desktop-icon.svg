@@ -9,14 +9,11 @@
     <path d="M162 206h148" />
     <path d="M162 240h92" />
   </g>
-  <!-- podpis na czarnym polu po prawej -->
-  <path
-    d="M392 150c12-18 18 8 30-4 8-8 12 5 20-2 6-6 10 2 16-3"
-    fill="none"
-    stroke="#FFB86B"
-    stroke-width="9"
-    stroke-linecap="round"
-  />
+  <!-- mały podpis na dole -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M158 296c14-20 22 10 36-4 9-9 14 6 24-2 8-7 12 2 20-4" stroke="#FFB86B" stroke-width="9" />
+    <path d="M252 300h62" stroke="#101014" stroke-width="7" />
+  </g>
   <circle cx="352" cy="354" r="60" fill="#FFB86B" stroke="#101014" stroke-width="11" />
   <path d="M324 354l19 19 38-42" fill="none" stroke="#101014" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" />
 </svg>
