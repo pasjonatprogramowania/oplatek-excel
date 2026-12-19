@@ -297,8 +297,17 @@ export function CellEditor({
 				<button
 					className="btn-ghost !px-1.5 shrink-0"
 					tabIndex={-1}
-					title={column.colType === "date" ? "Dziś" : "Teraz"}
+					title={
+						column.colType === "date" ? "Wybierz datę" : "Wybierz datę i czas"
+					}
 					onClick={() => {
+						const input = document.getElementById(inputId) as
+							| (HTMLInputElement & { showPicker?: () => void })
+							| null;
+						if (input?.showPicker) {
+							input.showPicker();
+							return;
+						}
 						const now = new Date();
 						const pad = (n: number) => String(n).padStart(2, "0");
 						const next =

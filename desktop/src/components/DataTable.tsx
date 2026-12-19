@@ -61,6 +61,67 @@ function safeFilePart(value: string): string {
 	);
 }
 
+type SummaryOp = "suma" | "srednia" | "licz" | "puste" | "min" | "maks";
+
+interface ColumnSummary {
+	value: string;
+	count: number;
+	empty: number;
+}
+
+/** Podsumowanie kolumny dla widocznych wierszy (jak pasek stanu w Excelu). */
+function summarize(
+	records: RecordRow[],
+	column: Column,
+	op: SummaryOp,
+): ColumnSummary {
+	const numbers: number[] = [];
+	let count = 0;
+	for (const record of records) {
+		if (column.colType === "signature") {
+			if (record.signatures[column.id]) count += 1;
+			continue;
+		}
+		const raw = record.values[column.id];
+		if (raw === null || raw === undefined || String(raw).trim() === "")
+			continue;
+		count += 1;
+		const parsed =
+			typeof raw === "number" ? raw : Number(String(raw).replace(",", "."));
+		if (!Number.isNaN(parsed)) numbers.push(parsed);
+	}
+	const empty = records.length - count;
+	const format = (value: number) =>
+		new Intl.NumberFormat("pl-PL", { maximumFractionDigits: 2 }).format(value);
+	const sum = numbers.reduce((total, value) => total + value, 0);
+	switch (op) {
+		case "suma":
+			return { value: numbers.length ? format(sum) : "—", count, empty };
+		case "srednia":
+			return {
+				value: numbers.length ? format(sum / numbers.length) : "—",
+				count,
+				empty,
+			};
+		case "min":
+			return {
+				value: numbers.length ? format(Math.min(...numbers)) : "—",
+				count,
+				empty,
+			};
+		case "maks":
+			return {
+				value: numbers.length ? format(Math.max(...numbers)) : "—",
+				count,
+				empty,
+			};
+		case "licz":
+			return { value: String(count), count, empty };
+		case "puste":
+			return { value: String(empty), count, empty };
+	}
+}
+
 /** Główny widok tabeli danych (Excel-like). */
 export function DataTable({
 	columns,
@@ -89,6 +150,8 @@ export function DataTable({
 	const [pdfTemplateId, setPdfTemplateId] = useState(templates[0]?.id ?? "");
 	const [openAfterSave, setOpenAfterSave] = useState(true);
 	const [busy, setBusy] = useState(false);
+	const [summaryColumnId, setSummaryColumnId] = useState<string | null>(null);
+	const [summaryOp, setSummaryOp] = useState<SummaryOp>("suma");
 
 	const visibleRecords = useMemo(() => {
 		const query = search.trim().toLowerCase();
@@ -118,6 +181,12 @@ export function DataTable({
 		}
 		return rows;
 	}, [records, columns, search, sort]);
+
+	const summaryColumn =
+		columns.find((column) => column.id === summaryColumnId) ?? null;
+	const summary = summaryColumn
+		? summarize(visibleRecords, summaryColumn, summaryOp)
+		: null;
 
 	function navigate(cellId: string, direction: "up" | "down") {
 		const [recordId, columnId] = cellId.split(":");
@@ -386,6 +455,7 @@ export function DataTable({
 								{columns.map((column) => (
 									<td
 										key={column.id}
+										onFocusCapture={() => setSummaryColumnId(column.id)}
 										className="border-b border-slate-100 px-2 py-1.5 align-middle"
 									>
 										<CellEditor
@@ -427,6 +497,44 @@ export function DataTable({
 						))}
 					</tbody>
 				</table>
+			</div>
+
+			<div className="flex flex-wrap items-center gap-3 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600">
+				<span className="font-medium text-slate-700">Podsumowanie</span>
+				{summaryColumn && summary ? (
+					<>
+						<span className="rounded bg-slate-100 px-1.5 py-0.5">
+							{summaryColumn.label}
+						</span>
+						<select
+							className="rounded border border-slate-300 bg-white px-1.5 py-1 text-xs text-slate-700"
+							value={summaryOp}
+							onChange={(event) =>
+								setSummaryOp(event.target.value as SummaryOp)
+							}
+							aria-label="Operacja podsumowania"
+						>
+							<option value="suma">Suma</option>
+							<option value="srednia">Średnia</option>
+							<option value="licz">Licz (niepuste)</option>
+							<option value="puste">Licz puste</option>
+							<option value="min">Min</option>
+							<option value="maks">Maks</option>
+						</select>
+						<span className="text-sm font-semibold text-slate-900">
+							{summary.value}
+						</span>
+						<span className="ml-auto">
+							Licz: {summary.count} · Puste: {summary.empty} · Wierszy:{" "}
+							{visibleRecords.length}
+						</span>
+					</>
+				) : (
+					<span>
+						Kliknij komórkę, aby zobaczyć sumę, średnią, liczbę i puste dla
+						kolumny.
+					</span>
+				)}
 			</div>
 
 			<p className="text-xs text-slate-400">

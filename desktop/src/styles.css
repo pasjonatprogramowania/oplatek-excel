@@ -407,6 +407,12 @@ body {
   border-color: #2a2a33;
 }
 
+/* Natywna ikona kalendarza jest zdublowana z przyciskiem obok pola daty. */
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+  display: none;
+}
+
 /* Równowaga zawijania nagłówków w podglądzie dokumentu. */
 .md-preview h1,
 .md-preview h2,
