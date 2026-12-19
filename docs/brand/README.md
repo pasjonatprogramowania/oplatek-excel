@@ -16,7 +16,7 @@ Materiały marki obu aplikacji. Logo są wektorowe (SVG) i pochodzą z systemu g
 - **Kategoria:** narzędzie biurowe do ewidencji wydań opłatka z podpisem odbiorcy.
 - **Odbiorca:** parafia, biuro/kancelaria, osoba wydająca opłatek przy stole.
 - **Obietnica:** „Każdy opłatek ma swoje potwierdzenie” — papierowa powaga ewidencji, ale bez cyfrowego chłodu.
-- **Metafora rdzenia:** okrągły opłatek z wytłoczonym krzyżem szczerbiny. W ikonie desktopowej jego dolna ćwiartka staje się listą rekordów, a pieczęć „za potwierdzenie” przejmuje krzyż. W ikonie tabletowej krzyż wygina się w linię podpisu, a przy linii pojawia się stalówka.
+- **Metafora rdzenia:** okrągły opłatek jako kartka dokumentu. W ikonie desktopowej jego wnętrze wypełnia imitacja tekstu (linie akapitu) z małym podpisem, a pieczęć „za potwierdzenie” przejmuje krzyż. W ikonie tabletowej okrąg opłatka zamyka odręczną linię podpisu z pętlą, zakończoną stalówką.
 - **Czego unikać:** choinek, gwiazdek, ozdobnych herbów, „świątecznego” kiczu, losowych zwierząt i błyskotek.
 
 ## Paleta

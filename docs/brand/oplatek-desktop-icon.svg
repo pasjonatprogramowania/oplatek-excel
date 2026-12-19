@@ -1,16 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title">
   <title id="title">Katalog opłatka — ikona aplikacji</title>
-  <defs>
-    <clipPath id="wafer">
-      <circle cx="236" cy="250" r="132" />
-    </clipPath>
-  </defs>
   <rect width="512" height="512" rx="112" fill="#101014" />
-  <circle cx="236" cy="250" r="132" fill="#F4E2BE" />
-  <g clip-path="url(#wafer)">
-    <path d="M236 118v264M104 250h264" stroke="#101014" stroke-width="11" />
+  <circle cx="236" cy="244" r="132" fill="#F4E2BE" />
+  <circle cx="236" cy="244" r="132" fill="none" stroke="#101014" stroke-width="11" />
+  <!-- imitacja tekstu: linie akapitu -->
+  <g stroke="#101014" stroke-width="13" stroke-linecap="round">
+    <path d="M162 172h148" />
+    <path d="M162 206h148" />
+    <path d="M162 240h92" />
   </g>
-  <circle cx="236" cy="250" r="132" fill="none" stroke="#101014" stroke-width="11" />
+  <!-- mały podpis na dole -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M158 296c14-20 22 10 36-4 9-9 14 6 24-2 8-7 12 2 20-4" stroke="#FFB86B" stroke-width="9" />
+    <path d="M252 300h62" stroke="#101014" stroke-width="7" />
+  </g>
   <circle cx="352" cy="354" r="60" fill="#FFB86B" stroke="#101014" stroke-width="11" />
   <path d="M324 354l19 19 38-42" fill="none" stroke="#101014" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" />
 </svg>
