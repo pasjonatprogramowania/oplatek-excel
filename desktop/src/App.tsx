@@ -102,15 +102,18 @@ export default function App() {
 	return (
 		<div className="flex h-full">
 			<aside className="flex w-60 shrink-0 flex-col border-r border-slate-200 bg-white">
-				<div className="flex items-center gap-2 px-4 py-4">
-					<span className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-lg font-bold text-white">
-						O
-					</span>
+				<div className="flex items-center gap-2.5 px-4 py-4">
+					<img
+						src="/icon.svg"
+						alt=""
+						aria-hidden="true"
+						className="h-9 w-9 shrink-0 rounded-lg"
+					/>
 					<div>
 						<p className="text-sm font-semibold leading-tight text-slate-900">
 							Katalog opłatka
 						</p>
-						<p className="text-xs text-slate-500">wydani księgowe</p>
+						<p className="text-xs text-slate-500">ewidencja wydań</p>
 					</div>
 				</div>
 				<nav className="mt-2 flex flex-col gap-0.5 px-2">

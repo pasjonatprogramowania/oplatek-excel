@@ -34,6 +34,8 @@ class ConnectionController extends ChangeNotifier {
   Timer? _reconnectTimer;
   int _retry = 0;
   Completer<SignatureAck>? _ackCompleter;
+  String? _ackRequestId;
+  DateTime _lastFrameAt = DateTime.now();
   bool _disposed = false;
 
   bool get connected => state == TabletConnectionState.connected;
@@ -63,6 +65,7 @@ class ConnectionController extends ChangeNotifier {
     try {
       final channel = WebSocketChannel.connect(Uri.parse(target.wsUrl));
       _channel = channel;
+      _lastFrameAt = DateTime.now();
       _subscription = channel.stream.listen(
         _onData,
         onError: (Object error) => _onDisconnected('Błąd połączenia: $error'),
@@ -88,6 +91,7 @@ class ConnectionController extends ChangeNotifier {
   }
 
   void _onData(dynamic raw) {
+    _lastFrameAt = DateTime.now();
     if (raw is! String) {
       return;
     }
@@ -130,11 +134,17 @@ class ConnectionController extends ChangeNotifier {
           pendingRequest = null;
           _ackCompleter?.completeError(const SignatureException('Komputer anulował prośbę o podpis.'));
           _ackCompleter = null;
+          _ackRequestId = null;
+          unawaited(notifications.cancelAll());
           notifyListeners();
         }
       case SignatureAck():
+        if (_ackRequestId != null && message.requestId != _ackRequestId) {
+          break;
+        }
         final completer = _ackCompleter;
         _ackCompleter = null;
+        _ackRequestId = null;
         if (completer != null && !completer.isCompleted) {
           completer.complete(message);
         }
@@ -149,13 +159,20 @@ class ConnectionController extends ChangeNotifier {
 
   void _startHeartbeat() {
     _pingTimer?.cancel();
-    _pingTimer = Timer.periodic(const Duration(seconds: 10), (_) => _send(const ClientPing()));
+    _pingTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (DateTime.now().difference(_lastFrameAt) > const Duration(seconds: 30)) {
+        _onDisconnected('Przekroczono czas oczekiwania na odpowiedź komputera.');
+        return;
+      }
+      _send(const ClientPing());
+    });
   }
 
   void _onDisconnected(String? message) {
     _pingTimer?.cancel();
     _subscription?.cancel();
     _subscription = null;
+    unawaited(_channel?.sink.close());
     _channel = null;
     unawaited(_foreground.stop());
     if (state != TabletConnectionState.error && message != null) {
@@ -165,6 +182,7 @@ class ConnectionController extends ChangeNotifier {
     pendingRequest = null;
     final completer = _ackCompleter;
     _ackCompleter = null;
+    _ackRequestId = null;
     if (completer != null && !completer.isCompleted) {
       completer.completeError(const SignatureException('Utracono połączenie z komputerem.'));
     }
@@ -218,6 +236,7 @@ class ConnectionController extends ChangeNotifier {
     }
     final completer = Completer<SignatureAck>();
     _ackCompleter = completer;
+    _ackRequestId = request.requestId;
     _send(ClientSignatureSubmitted(
       requestId: request.requestId,
       imagePngBase64: base64Encode(png),
@@ -227,7 +246,13 @@ class ConnectionController extends ChangeNotifier {
     ));
     final ack = await completer.future.timeout(
       const Duration(seconds: 20),
-      onTimeout: () => throw const SignatureException('Komputer nie potwierdził podpisu. Spróbuj ponownie.'),
+      onTimeout: () {
+        if (identical(_ackCompleter, completer)) {
+          _ackCompleter = null;
+          _ackRequestId = null;
+        }
+        throw const SignatureException('Komputer nie potwierdził podpisu. Spróbuj ponownie.');
+      },
     );
     if (!ack.ok) {
       throw SignatureException(ack.message ?? 'Komputer odrzucił podpis.');
@@ -242,12 +267,14 @@ class ConnectionController extends ChangeNotifier {
     if (request != null) {
       _send(ClientSignatureCancelled(requestId: request.requestId));
       pendingRequest = null;
+      unawaited(notifications.cancelAll());
       notifyListeners();
     }
   }
 
   void dismissRequest() {
     pendingRequest = null;
+    unawaited(notifications.cancelAll());
     notifyListeners();
   }
 
@@ -260,6 +287,7 @@ class ConnectionController extends ChangeNotifier {
   Future<void> forgetPairing() async {
     _reconnectTimer?.cancel();
     await _closeSocket();
+    unawaited(_foreground.stop());
     await storage.clear();
     config = null;
     hostName = null;
@@ -275,6 +303,7 @@ class ConnectionController extends ChangeNotifier {
     _pingTimer?.cancel();
     _subscription?.cancel();
     _channel?.sink.close();
+    unawaited(_foreground.stop());
     super.dispose();
   }
 }

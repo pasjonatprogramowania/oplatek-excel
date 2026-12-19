@@ -1,0 +1,52 @@
+# syntax=docker/dockerfile:1.7
+
+FROM ubuntu:24.04 AS build
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        curl \
+        git \
+        pkg-config \
+        clang \
+        lld \
+        llvm \
+        nsis \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV CARGO_HOME=/usr/local/cargo \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_BUILD_JOBS=2 \
+    PATH=/usr/local/cargo/bin:$PATH
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --profile minimal --default-toolchain stable \
+    && rustup target add x86_64-pc-windows-msvc \
+    && cargo install --locked cargo-xwin
+
+WORKDIR /work/desktop
+COPY protocol/ /work/protocol
+COPY desktop/ /work/desktop
+
+# Copies to /out/ stay inside the RUN that mounts the target cache: cache mounts
+# are not persisted into later layers.
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/root/.cache/cargo-xwin \
+    --mount=type=cache,target=/work/desktop/src-tauri/target \
+    npm ci \
+    && npm run build \
+    && npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis \
+    && mkdir -p /out \
+    && cp src-tauri/target/x86_64-pc-windows-msvc/release/oplatek-desktop.exe /out/ \
+    && cp src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe /out/
+
+FROM scratch AS export
+COPY --from=build /out/ /

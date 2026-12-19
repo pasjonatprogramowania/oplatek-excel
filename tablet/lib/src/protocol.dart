@@ -96,13 +96,13 @@ sealed class ServerMessage {
     switch (type) {
       case 'AUTH_OK':
         return ServerAuthOk(
-          hostName: decoded['host_name'] as String? ?? 'komputer',
-          protocolVersion: (decoded['protocol_version'] as num?)?.toInt() ?? 0,
+          hostName: _asString(decoded['host_name'], 'komputer'),
+          protocolVersion: _asInt(decoded['protocol_version'], 0),
         );
       case 'AUTH_ERROR':
         return ServerAuthError(
-          code: decoded['code'] as String? ?? 'unknown',
-          message: decoded['message'] as String? ?? 'Błąd autoryzacji.',
+          code: _asString(decoded['code'], 'unknown'),
+          message: _asString(decoded['message'], 'Błąd autoryzacji.'),
         );
       case 'PING':
         return const ServerPing();
@@ -110,25 +110,31 @@ sealed class ServerMessage {
         return const ServerPong();
       case 'SIGNATURE_REQUEST':
         return SignatureRequest(
-          requestId: decoded['request_id'] as String? ?? '',
-          recordId: decoded['record_id'] as String? ?? '',
-          columnId: decoded['column_id'] as String? ?? '',
-          title: decoded['title'] as String? ?? 'Prośba o podpis',
-          subtitle: decoded['subtitle'] as String? ?? '',
+          requestId: _asString(decoded['request_id'], ''),
+          recordId: _asString(decoded['record_id'], ''),
+          columnId: _asString(decoded['column_id'], ''),
+          title: _asString(decoded['title'], 'Prośba o podpis'),
+          subtitle: _asString(decoded['subtitle'], ''),
         );
       case 'SIGNATURE_CANCEL_BY_HOST':
-        return SignatureCancelByHost(requestId: decoded['request_id'] as String? ?? '');
+        return SignatureCancelByHost(requestId: _asString(decoded['request_id'], ''));
       case 'SIGNATURE_ACK':
         return SignatureAck(
-          requestId: decoded['request_id'] as String? ?? '',
+          requestId: _asString(decoded['request_id'], ''),
           ok: decoded['status'] == 'ok',
-          message: decoded['message'] as String?,
+          message: _asStringOrNull(decoded['message']),
         );
       default:
         return UnknownServerMessage(type: type is String ? type : 'nieznany');
     }
   }
 }
+
+String _asString(Object? value, String fallback) => value is String ? value : fallback;
+
+String? _asStringOrNull(Object? value) => value is String ? value : null;
+
+int _asInt(Object? value, int fallback) => value is num ? value.toInt() : fallback;
 
 class ServerAuthOk extends ServerMessage {
   const ServerAuthOk({required this.hostName, required this.protocolVersion});

@@ -47,6 +47,9 @@ export function CellEditor({
 	const original = useRef(asText(record.values[column.id]));
 	const [draft, setDraft] = useState(original.current);
 	const [saving, setSaving] = useState(false);
+	// `saving` state is stale within the same tick; this ref guards concurrent commits.
+	const savingRef = useRef(false);
+	const queuedRef = useRef<string | null>(null);
 	const [preview, setPreview] = useState(false);
 	const inputId = `cell-${cellId.replace(":", "-")}`;
 
@@ -57,7 +60,12 @@ export function CellEditor({
 
 	async function commit(nextRaw?: string) {
 		const next = nextRaw ?? draft;
-		if (next === original.current || saving) return;
+		if (next === original.current) return;
+		if (savingRef.current) {
+			queuedRef.current = next;
+			return;
+		}
+		savingRef.current = true;
 		setSaving(true);
 		try {
 			let payload: unknown = next;
@@ -80,7 +88,15 @@ export function CellEditor({
 			toast(String(error), "error");
 			setDraft(original.current);
 		} finally {
+			savingRef.current = false;
 			setSaving(false);
+			const queued = queuedRef.current;
+			queuedRef.current = null;
+			// Re-run the latest value queued while saving (e.g. spinner clicks),
+			// but never retry the value that just failed or was already saved.
+			if (queued !== null && queued !== original.current && queued !== next) {
+				void commit(queued);
+			}
 		}
 	}
 

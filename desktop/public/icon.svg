@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">Katalog opłatka — ikona aplikacji desktopowej</title>
+  <rect width="512" height="512" rx="112" fill="#101014" />
+  <!-- Opłatek jako karta dokumentu z zagiętym narożnikiem -->
+  <path
+    d="M144 90h172l68 68v248a16 16 0 0 1-16 16H144a16 16 0 0 1-16-16V106a16 16 0 0 1 16-16z"
+    fill="#F4E6CC"
+  />
+  <path
+    d="M316 90v52a16 16 0 0 0 16 16h52z"
+    fill="#DFC89E"
+  />
+  <!-- Wiersze ewidencji katalogu -->
+  <g stroke="#101014" stroke-width="14" stroke-linecap="round">
+    <path d="M164 196h134" />
+    <path d="M164 236h184" />
+    <path d="M164 276h98" />
+  </g>
+  <!-- Pieczęć potwierdzenia wewnątrz opłatka -->
+  <circle cx="312" cy="352" r="42" fill="#FFB86B" />
+  <path
+    d="M293 352l12 12 26-26"
+    fill="none"
+    stroke="#101014"
+    stroke-width="12"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

@@ -1,42 +1,43 @@
 # Identyfikacja wizualna (brand)
 
-Materiały marki obu aplikacji. Logo są wektorowe (SVG) i pochodzą z systemu geometrycznego, nie z bitmapowego generatora: obraz AI nie skalowałby się czysto do ikony 16 px ani do wydruku.
+Materiały marki obu aplikacji. Obie ikony i loga korzystają z jednej, wspólnej geometrii wektorowej (SVG), wyprowadzonej z koncepcji minimalistycznych przygotowanych dla `Katalog opłatka` i `Oplatek Pad` oraz wyeksportowanych w pełnej ostrości do rastrów desktopowych i mobilnych.
 
 ## Pliki
 
 | Plik | Zastosowanie |
 | --- | --- |
-| `oplatek-desktop-icon.svg` | Ikona aplikacji desktopowej (512×512) |
-| `oplatek-desktop-logo.svg` | Logo poziome z wordmarkiem „Katalog opłatka” |
-| `oplatek-tablet-icon.svg` | Ikona aplikacji tabletowej (512×512) |
-| `oplatek-tablet-logo.svg` | Logo poziome „Oplatek Pad” |
+| `oplatek-desktop-icon.svg` | Ikona aplikacji desktopowej (`512×512`, `rx=112`) |
+| `oplatek-desktop-logo.svg` | Logo poziome z wordmarkiem „Katalog opłatka” (`EWIDENCJA WYDAŃ`) |
+| `oplatek-tablet-icon.svg` | Ikona aplikacji tabletowej (`512×512`, `rx=112`) |
+| `oplatek-tablet-logo.svg` | Logo poziome „Oplatek Pad” (`PAD DO PODPISU`) |
 
 ## Strategia marki
 
-- **Kategoria:** narzędzie biurowe do ewidencji wydań opłatka z podpisem odbiorcy.
-- **Odbiorca:** parafia, biuro/kancelaria, osoba wydająca opłatek przy stole.
-- **Obietnica:** „Każdy opłatek ma swoje potwierdzenie” — papierowa powaga ewidencji, ale bez cyfrowego chłodu.
-- **Metafora rdzenia:** okrągły opłatek jako kartka dokumentu. W ikonie desktopowej jego wnętrze wypełnia imitacja tekstu (linie akapitu) z małym podpisem, a pieczęć „za potwierdzenie” przejmuje krzyż. W ikonie tabletowej okrąg opłatka zamyka odręczną linię podpisu z pętlą, zakończoną stalówką.
-- **Czego unikać:** choinek, gwiazdek, ozdobnych herbów, „świątecznego” kiczu, losowych zwierząt i błyskotek.
+- **Kategoria:** lokalne narzędzie biurowo-parafialne do ewidencji wydanego opłatka z podpisem odbiorcy i wydrukiem potwierdzeń PDF.
+- **Odbiorca:** parafia, kancelaria, osoba wydająca opłatek przy stole oraz odbiorca podpisujący się na tablecie.
+- **Obietnica:** „Każdy opłatek ma swoje potwierdzenie”.
+- **Wspólna metafora (spójność Desktop ↔ Mobile):** pionowy, prostokątny opłatek w kolorze ciepłego kremu pszennego (`#F4E6CC`) z dyskretnie zagiętym/nadłamanym prawym górnym rogiem (`#DFC89E`), osadzony na jednolitym ciemnym tuszu (`#101014`). Ten sam kształt reprezentuje jednocześnie tradycyjny opłatek i kartkę dokumentu potwierdzenia.
+  - **Desktop (`Katalog opłatka`):** trzy spokojne linie wierszy ewidencji (`#101014`) oraz zintegrowana wewnątrz prawego dolnego pola bursztynowa pieczęć potwierdzenia (`#FFB86B`) z czystym znakiem akceptacji.
+  - **Mobile / Tablet (`Oplatek Pad`):** dokładnie ten sam opłatek i marginesy, z pojedynczym płynnym podpisem kaligraficznym w kolorze bursztynu (`#FFB86B`) opartym o spokojną linię podpisu (`#101014`).
+- **Czego unikać:** choinek, gwiazdek, ozdobnych herbów, „świątecznego” kiczu, gradientów dekoracyjnych, cieni i tekstu w ikonach.
 
 ## Paleta
 
 | Rola | Hex | Użycie |
 | --- | --- | --- |
-| Tusz | `#101014` / `#0B0B0D` | tło ikon, tekst wordmarku |
-| Krem opłatka | `#F4E2BE` | opłatek w znaku desktopu |
-| Amber (akcent) | `#FFB86B` | pieczęć, linia podpisu, akcja główna |
-| Tekst jasny | `#F2F2F5` | znak tabletowy na ciemnym tle |
+| Tusz (tło) | `#101014` | tło obu ikon, linie ewidencji, linia podpisu, tekst wordmarku |
+| Krem opłatka | `#F4E6CC` | wspólna bryła opłatka / karty dokumentu |
+| Zagięcie opłatka | `#DFC89E` | prawy górny narożnik karty |
+| Bursztyn (akcent) | `#FFB86B` | pieczęć potwierdzenia (desktop), podpis (tablet), akcja główna (`kAccent`) |
 | Tekst wtórny | `#9A9AA6` | deskryptor wordmarku |
-| Sukces | `#34D399` | status połączenia |
+| Sukces | `#34D399` | status połączenia w UI |
 
-## Zasady
+## Zasady eksportu i użycia
 
-1. Znak zawsze na jednolitym tle (tusz dla desktopu, near-black dla tabletu); minimalny margines ochronny równy promieniowi opłatka.
-2. Ikona może stać samodzielnie; wordmark tylko w wersji poziomej z ikoną po lewej.
-3. Nie zmieniaj kolorów opłatka ani pieczęć na inne niż w palecie; nie dodawaj cieni, gradientów i obrysów.
-4. Minimalna wielkość: ikona 16 px (uproszczona), wordmark 140 px szerokości.
-
-## Uwaga o generatorze obrazów
-
-Próba wygenerowania tablic brand-kit przez natywny model obrazów nie powiodła się (pusty balans API dostawcy), dlatego znaki dostarczono jako autorskie SVG. Jeśli chcesz wersję obrazową (tablicę brand-kit do prezentacji), mogę ponowić generowanie po uzupełnieniu balansu albo przez fallback `impeccable generate-image` (klucz OpenAI użytkownika).
+1. **Desktop (`desktop/src-tauri/icons/`):** kontener squircle (`rx=112` na siatce `512×512`) z przezroczystym tłem poza narożnikami (`RGBA`): `32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png` (`512×512`) oraz wielorozmiarowe `icon.ico` (`16, 24, 32, 48, 64, 128, 256 px`).
+2. **Mobile / Tablet (`tablet/`):** pełne, jednolite tło `#101014` od krawędzi do krawędzi (*full-bleed*, bez zaokrąglonych przezroczystych narożników), z opłatkiem w bezpiecznej strefie środka (~50% szerokości × ~65% wysokości):
+   - `tablet/assets/icon/app_icon.png` (`1024×1024` `RGBA`, pełne krycie),
+   - Android `tablet/android/app/src/main/res/mipmap-*/ic_launcher.png` (`48–192 px`, `RGBA`, pełne krycie),
+   - iOS `tablet/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-*.png` (wszystkie rozmiary z `Contents.json`, `RGB` bez kanału alfa).
+3. Nie zmieniaj kolorów opłatka ani akcentu na spoza palety; nie dodawaj cieni, gradientów ani ramek zewnętrznych.
+4. Ikona może występować samodzielnie; wordmark wyłącznie w układzie poziomym z ikoną po lewej.

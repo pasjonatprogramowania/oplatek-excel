@@ -79,26 +79,39 @@ class SignaturePad extends StatefulWidget {
 
 class SignaturePadState extends State<SignaturePad> {
   SignatureStroke? _active;
+  int? _activePointer;
 
   @override
   Widget build(BuildContext context) {
     return Listener(
       onPointerDown: (event) {
+        if (_activePointer != null) {
+          return;
+        }
         setState(() {
+          _activePointer = event.pointer;
           _active = SignatureStroke()..points.add(StrokePoint(event.localPosition, event.pressure));
         });
       },
       onPointerMove: (event) {
         final active = _active;
-        if (active == null) {
+        if (active == null || event.pointer != _activePointer) {
           return;
         }
         setState(() {
           active.points.add(StrokePoint(event.localPosition, event.pressure));
         });
       },
-      onPointerUp: (_) => _finishStroke(),
-      onPointerCancel: (_) => _finishStroke(),
+      onPointerUp: (event) {
+        if (event.pointer == _activePointer) {
+          _finishStroke();
+        }
+      },
+      onPointerCancel: (event) {
+        if (event.pointer == _activePointer) {
+          _finishStroke();
+        }
+      },
       child: ClipRRect(
         borderRadius: BorderRadius.circular(12),
         child: Container(
@@ -120,6 +133,7 @@ class SignaturePadState extends State<SignaturePad> {
     setState(() {
       widget.strokes.add(active);
       _active = null;
+      _activePointer = null;
     });
     widget.onChanged();
   }
@@ -129,6 +143,7 @@ class SignaturePadState extends State<SignaturePad> {
 Future<({Uint8List png, int width, int height})> exportSignaturePng(
   List<SignatureStroke> strokes, {
   double maxWidth = 1024,
+  double maxHeight = 4096,
 }) async {
   Rect? bounds;
   for (final stroke in strokes) {
@@ -141,7 +156,7 @@ Future<({Uint8List png, int width, int height})> exportSignaturePng(
     throw StateError('Podpis jest pusty.');
   }
   bounds = bounds.inflate(12);
-  final scale = math.min(3.0, maxWidth / bounds.width);
+  final scale = math.min(3.0, math.min(maxWidth / bounds.width, maxHeight / bounds.height));
   final width = (bounds.width * scale).round().clamp(8, 4096);
   final height = (bounds.height * scale).round().clamp(8, 4096);
 

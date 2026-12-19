@@ -1,23 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 240" width="880" height="240" role="img" aria-labelledby="title">
   <title id="title">Katalog opłatka — logo poziome</title>
-  <defs>
-    <clipPath id="wafer">
-      <circle cx="120" cy="120" r="78" />
-    </clipPath>
-  </defs>
   <rect width="880" height="240" fill="none" />
-  <rect x="16" y="16" width="208" height="208" rx="46" fill="#101014" />
-  <circle cx="120" cy="120" r="78" fill="#F4E2BE" />
-  <g clip-path="url(#wafer)" stroke="#101014" stroke-width="6">
-    <circle cx="120" cy="120" r="78" fill="none" stroke-width="7" />
-    <path d="M120 42v156M42 120h156" />
+  <g transform="translate(16 16) scale(0.40625)">
+    <rect width="512" height="512" rx="112" fill="#101014" />
+    <path
+      d="M144 90h172l68 68v248a16 16 0 0 1-16 16H144a16 16 0 0 1-16-16V106a16 16 0 0 1 16-16z"
+      fill="#F4E6CC"
+    />
+    <path d="M316 90v52a16 16 0 0 0 16 16h52z" fill="#DFC89E" />
+    <g stroke="#101014" stroke-width="14" stroke-linecap="round">
+      <path d="M164 196h134" />
+      <path d="M164 236h184" />
+      <path d="M164 276h98" />
+    </g>
+    <circle cx="312" cy="352" r="42" fill="#FFB86B" />
+    <path
+      d="M293 352l12 12 26-26"
+      fill="none"
+      stroke="#101014"
+      stroke-width="12"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
   </g>
-  <g stroke="#101014" stroke-width="7" stroke-linecap="round">
-    <path d="M140 146h34M140 162h22" />
-  </g>
-  <circle cx="168" cy="84" r="26" fill="#FFB86B" stroke="#101014" stroke-width="6" />
-  <path d="m156 84 8 9 17-18" fill="none" stroke="#101014" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
-  <text x="272" y="116" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="58" font-weight="700" fill="#101014">Katalog</text>
-  <text x="272" y="180" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="58" font-weight="400" fill="#101014">opłatka</text>
-  <text x="274" y="212" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="20" letter-spacing="4" fill="#9A9AA6">WYDANI KSIĘGOWE</text>
+  <text x="268" y="114" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="58" font-weight="700" fill="#101014">Katalog</text>
+  <text x="268" y="178" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="58" font-weight="400" fill="#101014">opłatka</text>
+  <text x="270" y="210" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="18" font-weight="600" letter-spacing="3.5" fill="#9A9AA6">EWIDENCJA WYDAŃ</text>
 </svg>

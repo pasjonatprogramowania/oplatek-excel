@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1.7
+
+FROM ubuntu:22.04 AS build
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libwebkit2gtk-4.1-dev \
+        build-essential \
+        curl \
+        wget \
+        file \
+        libxdo-dev \
+        libssl-dev \
+        libayatana-appindicator3-dev \
+        librsvg2-dev \
+        patchelf \
+        pkg-config \
+        rpm \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV CARGO_HOME=/usr/local/cargo \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_BUILD_JOBS=2 \
+    PATH=/usr/local/cargo/bin:$PATH
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain stable
+
+WORKDIR /work/desktop
+COPY protocol/ /work/protocol
+COPY desktop/ /work/desktop
+
+# Copies to /out/ stay inside the RUN that mounts the target cache: cache mounts
+# are not persisted into later layers.
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/work/desktop/src-tauri/target \
+    npm ci \
+    && npm run build \
+    && npx tauri build --bundles deb,rpm \
+    && mkdir -p /out \
+    && cp src-tauri/target/release/bundle/deb/*.deb /out/ \
+    && cp src-tauri/target/release/bundle/rpm/*.rpm /out/ \
+    && cp src-tauri/target/release/oplatek-desktop /out/
+
+FROM scratch AS export
+COPY --from=build /out/ /

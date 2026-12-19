@@ -1,0 +1,13 @@
+desktop/src-tauri/target/
+desktop/node_modules/
+desktop/dist/
+tablet/build/
+tablet/.dart_tool/
+tablet/android/.gradle/
+.git/
+dist-docker/
+*.db
+*.db-journal
+.serena/
+oplatek-dokument.pdf
+.ruff_cache/

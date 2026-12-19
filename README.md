@@ -47,6 +47,30 @@ oplatek-rust/
 - **Flutter** 3.50+ (dla tabletu; Android SDK/JDK 17+ i ewentualnie Xcode na macOS).
 - Wszystkie urządzenia w tej samej sieci Wi-Fi.
 
+## Szybki start — zasady włączania projektu
+
+1. **Jedna komenda lokalnie (zalecane na Windows)** — buduje i uruchamia obie aplikacje (APK na emulatorze `Pixel_API36` + okno desktopowe):
+   ```powershell
+   .\scripts\run-apps.ps1                  # zbuduj i uruchom desktop + tablet
+   .\scripts\run-apps.ps1 -SkipBuild       # uruchom bez ponownego budowania
+   .\scripts\run-apps.ps1 -Target desktop  # tylko aplikacja desktopowa
+   .\scripts\run-apps.ps1 -Target tablet   # tylko APK na emulatorze
+   .\scripts\run-apps.ps1 -Avd Pixel_API36 # własna nazwa emulatora AVD
+   ```
+2. **Przez Docker** (Android APK, Windows EXE/NSIS, Linux `.deb`/`.rpm` — wymaga więcej RAM w WSL2):
+   ```powershell
+   docker buildx bake
+   .\scripts\run-docker-apps.ps1
+   ```
+   Szczegóły i pojedyncze targety w sekcji **„Budowa i uruchomienie przez Docker”** poniżej. iOS (`.ipa`) i macOS (`.dmg`) wymagają macOS/Xcode (CI).
+3. **Tryb developerski:**
+   - Desktop: `cd desktop && npm run tauri dev`
+   - Tablet: `cd tablet && flutter run`
+4. **Sieć i pierwsze uruchomienie:**
+   - W Zaporze Windows zezwól aplikacji na **sieci prywatne** (port serwera `8765–8775`).
+   - Fizyczny tablet i komputer muszą być w tej samej sieci Wi-Fi (bez izolacji klientów).
+   - Z emulatora Androida łączysz się z komputerem adresem `10.0.2.2` (port `8765`) albo lokalnym IP hosta.
+
 ## Desktop: uruchomienie i budowa
 
 ```powershell
@@ -91,6 +115,53 @@ Weryfikacja:
 cd tablet
 flutter analyze
 flutter test
+```
+
+## Budowa i uruchomienie przez Docker
+
+Konteneryzowana budowa artefaktów (wymaga Dockera z BuildKit/buildx):
+
+```powershell
+docker buildx bake                    # wszystko: tablet-android, desktop-linux, desktop-windows
+docker buildx bake tablet-android      # APK tabletu (Android)
+docker buildx bake tablet-test         # tylko flutter analyze + flutter test
+docker buildx bake desktop-windows     # EXE + instalator NSIS
+docker buildx bake desktop-linux       # .deb i .rpm
+```
+
+Wyniki trafiają do `dist-docker/` (np. `dist-docker/tablet-android/oplatek-tablet.apk`,
+`dist-docker/desktop-windows/oplatek-desktop.exe`, `dist-docker/desktop-linux/*.deb`).
+
+Uruchomienie zbudowanych aplikacji:
+
+```powershell
+.\scripts\run-docker-apps.ps1                  # tablet + desktop
+.\scripts\run-docker-apps.ps1 -Build           # najpierw docker buildx bake
+.\scripts\run-docker-apps.ps1 -Target tablet   # tylko tablet
+.\scripts\run-docker-apps.ps1 -Target desktop  # tylko desktop
+.\scripts\run-docker-apps.ps1 -Target tablet -Avd Pixel_API36
+```
+
+Dla tabletu skrypt w razie potrzeby uruchomi emulator AVD, poczeka na boot, zainstaluje APK i od razu otworzy aplikację. Ręcznie:
+
+```powershell
+adb install -r dist-docker/tablet-android/oplatek-tablet.apk
+adb shell am start -n pl.oplatek.oplatek_tablet/.MainActivity
+Start-Process dist-docker/desktop-windows/oplatek-desktop.exe
+```
+
+iOS (`.ipa`) i macOS (`.dmg`) nadal wymagają macOS z Xcode — buduje je CI (GitHub Actions).
+
+## Powtarzalne uruchomienie lokalne (bez Dockera)
+
+Skrypt `scripts/run-apps.ps1` buduje i od razu uruchamia obie aplikacje natywnie (APK na emulatorze `Pixel_API36` oraz okno Windows):
+
+```powershell
+.\scripts\run-apps.ps1                  # zbuduj i uruchom obie aplikacje
+.\scripts\run-apps.ps1 -SkipBuild       # uruchom bez ponownego budowania
+.\scripts\run-apps.ps1 -Target tablet   # tylko APK na emulatorze
+.\scripts\run-apps.ps1 -Target desktop  # tylko aplikacja desktopowa
+.\scripts\run-apps.ps1 -Avd Pixel_API36
 ```
 
 ## Wydania (GitHub Actions)

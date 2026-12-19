@@ -27,3 +27,6 @@ Thumbs.db
 .serena/
 oplatek-dokument.pdf
 
+# Docker build outputs
+dist-docker/
+

@@ -191,6 +191,12 @@ export function TemplateEditor({
 		templates[0]?.id ?? null,
 	);
 	const [draft, setDraft] = useState<Template | null>(null);
+	// Latest draft for the sync effect below, without listing `draft` as a
+	// dependency (that would discard edits on every keystroke).
+	const draftRef = useRef(draft);
+	useEffect(() => {
+		draftRef.current = draft;
+	}, [draft]);
 	const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
 	const [previewRecordId, setPreviewRecordId] = useState<string>(
 		records[0]?.id ?? "",
@@ -203,12 +209,14 @@ export function TemplateEditor({
 	);
 
 	useEffect(() => {
-		const template =
-			templates.find((item) => item.id === selectedId) ?? templates[0];
+		const template = templates.find((item) => item.id === selectedId);
 		if (template) {
 			setDraft(structuredClone(template));
-			setSelectedId(template.id);
 			setSelectedBlockId(template.blocks[0]?.id ?? null);
+		} else if (draftRef.current === null && templates[0]) {
+			setDraft(structuredClone(templates[0]));
+			setSelectedId(templates[0].id);
+			setSelectedBlockId(templates[0].blocks[0]?.id ?? null);
 		}
 	}, [selectedId, templates]);
 
@@ -1013,21 +1021,53 @@ function NumberField({
 	step: number;
 	onChange: (value: number) => void;
 }) {
+	const [raw, setRaw] = useState(String(value));
+	const focused = useRef(false);
+
+	useEffect(() => {
+		if (!focused.current) setRaw(String(value));
+	}, [value]);
+
+	function commitRaw(rawValue: string) {
+		const parsed = Number(rawValue);
+		if (rawValue.trim() === "" || !Number.isFinite(parsed)) {
+			setRaw(String(value));
+			return;
+		}
+		const clamped = Math.min(max, Math.max(min, parsed));
+		setRaw(String(clamped));
+		if (clamped !== value) onChange(clamped);
+	}
+
 	return (
 		<div>
 			<span className="label">{label}</span>
 			<input
 				className="field"
 				type="number"
-				value={Number.isFinite(value) ? value : 0}
+				value={raw}
 				min={min}
 				max={max}
 				step={step}
+				onFocus={() => {
+					focused.current = true;
+				}}
 				onChange={(event) => {
-					const parsed = Number(event.target.value);
-					onChange(
-						Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : 0,
-					);
+					const next = event.target.value;
+					setRaw(next);
+					const parsed = Number(next);
+					if (
+						next.trim() !== "" &&
+						Number.isFinite(parsed) &&
+						parsed >= min &&
+						parsed <= max
+					) {
+						onChange(parsed);
+					}
+				}}
+				onBlur={(event) => {
+					focused.current = false;
+					commitRaw(event.target.value);
 				}}
 			/>
 		</div>

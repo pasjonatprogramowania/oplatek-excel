@@ -1,0 +1,57 @@
+# syntax=docker/dockerfile:1.7
+
+FROM ubuntu:24.04 AS base
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        openjdk-17-jdk-headless \
+        git \
+        curl \
+        unzip \
+        xz-utils \
+        zip \
+        libglu1-mesa \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV ANDROID_HOME=/opt/android-sdk \
+    ANDROID_SDK_ROOT=/opt/android-sdk \
+    JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
+    PATH=/opt/flutter/bin:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:$PATH
+
+RUN mkdir -p /opt/android-sdk/cmdline-tools \
+    && curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline-tools.zip \
+    && unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools \
+    && mv /tmp/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest \
+    && rm -rf /tmp/cmdline-tools /tmp/cmdline-tools.zip
+
+RUN yes | sdkmanager --licenses || true
+RUN sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;36.0.0"
+
+RUN git clone --depth 1 --branch stable https://github.com/flutter/flutter.git /opt/flutter \
+    && git config --global --add safe.directory /opt/flutter \
+    && flutter config --no-analytics --android-sdk /opt/android-sdk \
+    && flutter precache --android
+
+FROM base AS verify
+
+WORKDIR /work/tablet
+COPY protocol/ /work/protocol
+COPY tablet/ /work/tablet
+
+RUN --mount=type=cache,target=/root/.pub-cache \
+    flutter pub get \
+    && flutter analyze \
+    && flutter test
+
+FROM verify AS build
+
+ENV GRADLE_OPTS="-Xmx1536m -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2"
+
+RUN --mount=type=cache,target=/root/.pub-cache \
+    --mount=type=cache,target=/root/.gradle \
+    flutter build apk --release
+
+FROM scratch AS export
+COPY --from=build /work/tablet/build/app/outputs/flutter-apk/app-release.apk /oplatek-tablet.apk

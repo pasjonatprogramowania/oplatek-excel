@@ -947,11 +947,24 @@ fn run_migrations(conn: &mut Connection) -> Result<(), String> {
     }
     if version < 2 {
         // v2: formuły kolumn (arkuszowe funkcje obliczane w backendzie).
-        conn.execute_batch(
-            "ALTER TABLE columns ADD COLUMN formula TEXT;
-             PRAGMA user_version = 2;",
-        )
-        .map_err(db_err)?;
+        let tx = conn.transaction().map_err(db_err)?;
+        // Idempotentnie: poprzedni proces mógł dodać kolumnę i przerwać przed zapisem wersji.
+        let has_formula = {
+            let mut stmt = tx.prepare("PRAGMA table_info(columns)").map_err(db_err)?;
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(db_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            names.iter().any(|name| name == "formula")
+        };
+        if !has_formula {
+            tx.execute_batch("ALTER TABLE columns ADD COLUMN formula TEXT;")
+                .map_err(db_err)?;
+        }
+        tx.execute_batch("PRAGMA user_version = 2;")
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
     }
     Ok(())
 }

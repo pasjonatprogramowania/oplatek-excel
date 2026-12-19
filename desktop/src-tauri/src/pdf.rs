@@ -53,9 +53,21 @@ fn pt(value: f64) -> String {
     format!("{:.2}pt", value)
 }
 
+/// Treść bloku zmiennej jako jeden literał tekstowy Typst (etykieta + wartość).
+fn variable_body(label: &str, value: &str, font: f64) -> String {
+    format!(
+        "#text(size: {})[#{}]",
+        pt(font),
+        typst_string(&format!("{label}{value}"))
+    )
+}
+
 fn escape_markup(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
+        if ch == '\r' {
+            continue;
+        }
         if matches!(
             ch,
             '\\' | '#'
@@ -73,12 +85,9 @@ fn escape_markup(text: &str) -> String {
                 | '+'
                 | '/'
                 | '='
-                | '\r'
         ) {
             out.push('\\');
-            if ch != '\r' {
-                out.push(ch);
-            }
+            out.push(ch);
         } else {
             out.push(ch);
         }
@@ -628,12 +637,7 @@ fn render_pdf_pages(
                         .and_then(|id| ctx.columns_by_id.get(id).copied())
                         .map(|col| display_value(col, ctx.values))
                         .unwrap_or_default();
-                    let body = format!(
-                        "#text(size: {})[#{}{}]",
-                        pt(font),
-                        typst_string(label),
-                        typst_string(&value)
-                    );
+                    let body = variable_body(label, &value, font);
                     pad_wrap(
                         clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
                         clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
@@ -1062,5 +1066,36 @@ mod tests {
             all.pdf.len(),
             single.pdf.len()
         );
+    }
+
+    #[test]
+    fn escape_markup_skips_carriage_return_without_dangling_backslash() {
+        assert_eq!(escape_markup("a\rb#c"), "ab\\#c");
+    }
+
+    #[test]
+    fn variable_block_emits_single_typst_string() {
+        assert_eq!(
+            variable_body("Ilość: ", "2", 11.0),
+            "#text(size: 11.00pt)[#\"Ilość: 2\"]"
+        );
+        let mut template = sample_template();
+        template.blocks = vec![Block::Variable {
+            id: "v1".into(),
+            column_id: Some("ile".into()),
+            label: "Ilość: ".into(),
+            align: Align::Left,
+            margin_top_mm: 0.0,
+            margin_bottom_mm: 0.0,
+            font_size_pt: 11.0,
+        }];
+        let pdf = render_pdf(
+            &template,
+            &default_columns(),
+            &sample_values(),
+            &HashMap::new(),
+        )
+        .expect("PDF z blokiem zmiennej");
+        assert!(pdf.starts_with(b"%PDF-"));
     }
 }

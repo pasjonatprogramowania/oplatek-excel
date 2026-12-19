@@ -3,5 +3,13 @@
 	"identifier": "default",
 	"description": "Domyślne uprawnienia okna głównego",
 	"windows": ["main"],
-	"permissions": ["core:default", "dialog:default", "opener:default"]
+	"permissions": [
+		"core:default",
+		"dialog:default",
+		"opener:default",
+		{
+			"identifier": "opener:allow-open-path",
+			"allow": [{ "path": "**" }]
+		}
+	]
 }

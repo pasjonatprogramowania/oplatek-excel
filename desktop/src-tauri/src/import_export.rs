@@ -1,11 +1,11 @@
 //! Import i eksport danych tabeli do plików .xlsx / .csv (calamine, rust_xlsxwriter, csv).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 
 use calamine::{open_workbook_auto, Data, Reader};
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime};
 use rust_xlsxwriter::{Format, Image, Workbook};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -84,6 +84,26 @@ fn normalize_header(value: &str) -> String {
         .collect()
 }
 
+/// Konwertuje numer seryjny daty Excela na ISO (data lub data i czas).
+fn excel_datetime_to_string(serial: f64) -> Option<String> {
+    if !serial.is_finite() || serial < 0.0 {
+        return None;
+    }
+    // Excel liczy dni od 1899-12-30, ale dla wartości < 60 błędnie traktuje 1900 jako przestępny.
+    let serial = if serial < 60.0 { serial + 1.0 } else { serial };
+    let seconds = (serial * 86_400.0).round();
+    if seconds > i64::MAX as f64 {
+        return None;
+    }
+    let epoch = NaiveDate::from_ymd_opt(1899, 12, 30)?.and_hms_opt(0, 0, 0)?;
+    let value = epoch.checked_add_signed(Duration::seconds(seconds as i64))?;
+    Some(if value.time() == NaiveTime::MIN {
+        value.format("%Y-%m-%d").to_string()
+    } else {
+        value.format("%Y-%m-%dT%H:%M:%S").to_string()
+    })
+}
+
 fn cell_to_string(data: &Data) -> String {
     match data {
         Data::Empty => String::new(),
@@ -97,7 +117,9 @@ fn cell_to_string(data: &Data) -> String {
         }
         Data::Int(i) => i.to_string(),
         Data::Bool(b) => b.to_string(),
-        Data::DateTime(dt) => dt.to_string(),
+        Data::DateTime(dt) => {
+            excel_datetime_to_string(dt.as_f64()).unwrap_or_else(|| dt.to_string())
+        }
         Data::DateTimeIso(s) => s.clone(),
         Data::DurationIso(s) => s.clone(),
         Data::Error(e) => format!("{e:?}"),
@@ -109,6 +131,64 @@ fn is_csv(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("csv"))
         .unwrap_or(false)
+}
+
+/// Liczy separatory poza polami w cudzysłowach.
+fn count_unquoted(line: &str, delimiter: u8) -> usize {
+    let mut in_quotes = false;
+    let mut count = 0;
+    for byte in line.bytes() {
+        match byte {
+            b'"' => in_quotes = !in_quotes,
+            b if b == delimiter && !in_quotes => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
+/// Wybiera separator o największej spójnej liczbie kolumn (> 1) w pierwszych 5 liniach.
+fn sniff_delimiter(text: &str) -> u8 {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .take(5)
+        .collect();
+    let mut best = (0usize, b',');
+    for candidate in [b',', b';', b'\t'] {
+        let counts: Vec<usize> = lines
+            .iter()
+            .map(|line| count_unquoted(line, candidate))
+            .collect();
+        let Some(&first) = counts.first() else {
+            continue;
+        };
+        if first == 0 || counts.iter().any(|&count| count != first) {
+            continue;
+        }
+        if first > best.0 {
+            best = (first, candidate);
+        }
+    }
+    best.1
+}
+
+/// Zapewnia unikalność nagłówków („Imię”, „Imię (2)”, …).
+fn deduplicate_headers(headers: Vec<String>) -> Vec<String> {
+    let mut used: HashSet<String> = HashSet::new();
+    headers
+        .into_iter()
+        .map(|header| {
+            let mut candidate = header.clone();
+            let mut suffix = 2;
+            while used.contains(&candidate) {
+                candidate = format!("{header} ({suffix})");
+                suffix += 1;
+            }
+            used.insert(candidate.clone());
+            candidate
+        })
+        .collect()
 }
 
 /// Wczytuje arkusz: (nagłówki, wiersze).
@@ -134,20 +214,13 @@ fn read_csv(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
     let text = String::from_utf8(bytes).map_err(|_| {
         "Nie udało się odczytać pliku CSV: wymagane kodowanie UTF-8 (zapisz plik jako CSV UTF-8).".to_string()
     })?;
-    let first_line = text.lines().next().unwrap_or("");
-    let delimiter = if first_line.matches(';').count() > first_line.matches(',').count() {
-        b';'
-    } else if first_line.matches('\t').count() > 0 {
-        b'\t'
-    } else {
-        b','
-    };
+    let delimiter = sniff_delimiter(&text);
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .has_headers(true)
         .flexible(true)
         .from_reader(text.as_bytes());
-    let headers: Vec<String> = reader
+    let mut headers: Vec<String> = reader
         .headers()
         .map_err(|e| format!("Nieprawidłowy nagłówek CSV: {e}"))?
         .iter()
@@ -157,16 +230,22 @@ fn read_csv(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
         return Err("Plik CSV nie zawiera nagłówka kolumn.".into());
     }
     let mut rows = Vec::new();
+    let mut max_width = headers.len();
     for record in reader.records() {
         let record = record.map_err(|e| format!("Nieprawidłowy wiersz CSV: {e}"))?;
-        let mut row = Vec::with_capacity(headers.len());
-        for i in 0..headers.len() {
-            row.push(record.get(i).unwrap_or("").to_string());
-        }
+        let row: Vec<String> = record.iter().map(|field| field.to_string()).collect();
         if row.iter().all(|c| c.trim().is_empty()) {
             continue;
         }
+        max_width = max_width.max(row.len());
         rows.push(row);
+    }
+    for i in headers.len()..max_width {
+        headers.push(format!("Kolumna {}", i + 1));
+    }
+    let headers = deduplicate_headers(headers);
+    for row in &mut rows {
+        row.resize(max_width, String::new());
     }
     Ok((headers, rows))
 }
@@ -193,6 +272,7 @@ fn read_xlsx(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
     if headers.iter().all(|h| h.is_empty()) {
         return Err("Pierwszy wiersz arkusza musi zawierać nagłówki kolumn.".into());
     }
+    let headers = deduplicate_headers(headers);
     let mut rows = Vec::new();
     for row in iter {
         let mut values = Vec::with_capacity(headers.len());
@@ -676,6 +756,45 @@ mod tests {
         assert!(import_preview(&db, &empty_csv)
             .unwrap_err()
             .contains("nagłówka"));
+    }
+
+    #[test]
+    fn xlsx_datetime_serial_becomes_iso_date() {
+        use calamine::{ExcelDateTime, ExcelDateTimeType};
+        let date = Data::DateTime(ExcelDateTime::new(
+            46375.0,
+            ExcelDateTimeType::DateTime,
+            false,
+        ));
+        assert_eq!(cell_to_string(&date), "2026-12-19");
+        let with_time = Data::DateTime(ExcelDateTime::new(
+            46375.25,
+            ExcelDateTimeType::DateTime,
+            false,
+        ));
+        assert_eq!(cell_to_string(&with_time), "2026-12-19T06:00:00");
+    }
+
+    #[test]
+    fn csv_delimiter_sniffing_ignores_quoted_separators() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quoted.csv");
+        // Tabulator w cudzysłowie w nagłówku nie może wybrać tabulatora jako separatora.
+        std::fs::write(&path, "\"Imię\tNazwisko\",Ile\nJan,3\n").unwrap();
+        let (headers, rows) = read_csv(&path).unwrap();
+        assert_eq!(headers, vec!["Imię\tNazwisko", "Ile"]);
+        assert_eq!(rows, vec![vec!["Jan".to_string(), "3".to_string()]]);
+    }
+
+    #[test]
+    fn csv_keeps_all_fields_and_makes_headers_unique() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("extra.csv");
+        std::fs::write(&path, "Imię,Imię,Ile\nŻaneta,Ż,3\nJan,Janusz,4,nadmiar\n").unwrap();
+        let (headers, rows) = read_csv(&path).unwrap();
+        assert_eq!(headers, vec!["Imię", "Imię (2)", "Ile", "Kolumna 4"]);
+        assert_eq!(rows[0], vec!["Żaneta", "Ż", "3", ""]);
+        assert_eq!(rows[1], vec!["Jan", "Janusz", "4", "nadmiar"]);
     }
 
     #[test]

@@ -72,7 +72,16 @@ export function ConnectionPanel({ tabletStatus, toast }: ConnectionPanelProps) {
 	if (error) {
 		return (
 			<div className="m-4 rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-800">
-				Nie udało się odczytać informacji o połączeniu: {error}
+				<p>Nie udało się odczytać informacji o połączeniu: {error}</p>
+				<button
+					className="btn-secondary mt-3"
+					onClick={() => {
+						setError(null);
+						void load();
+					}}
+				>
+					Spróbuj ponownie
+				</button>
 			</div>
 		);
 	}
