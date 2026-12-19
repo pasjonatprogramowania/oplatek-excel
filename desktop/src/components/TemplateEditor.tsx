@@ -64,7 +64,10 @@ const KIND_META: Record<BlockKind, { label: string; icon: typeof Type }> = {
 };
 
 function newBlock(kind: BlockKind, columnId: string | null = null): Block {
-	const id = crypto.randomUUID();
+	const id =
+		typeof crypto.randomUUID === "function"
+			? crypto.randomUUID()
+			: `blok-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 	switch (kind) {
 		case "markdown":
 			return {
@@ -558,7 +561,10 @@ export function TemplateEditor({
 
 /** Podziałka (linijka) nad kartką dokumentu: podziałka co 1/5/10 mm z opisem w cm. */
 function Ruler({ widthMm }: { widthMm: number }) {
-	const ticks = Array.from({ length: Math.floor(widthMm) + 1 }, (_, index) => index);
+	const ticks = Array.from(
+		{ length: Math.floor(widthMm) + 1 },
+		(_, index) => index,
+	);
 	return (
 		<div
 			className="relative mb-1 h-6 overflow-hidden rounded-t border border-slate-200 bg-white"
@@ -566,7 +572,8 @@ function Ruler({ widthMm }: { widthMm: number }) {
 		>
 			{ticks.map((mm) => {
 				const height = mm % 10 === 0 ? 12 : mm % 5 === 0 ? 8 : 4;
-				const color = mm % 10 === 0 ? "#475569" : mm % 5 === 0 ? "#94a3b8" : "#cbd5e1";
+				const color =
+					mm % 10 === 0 ? "#475569" : mm % 5 === 0 ? "#94a3b8" : "#cbd5e1";
 				return (
 					<span
 						key={mm}
