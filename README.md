@@ -93,6 +93,29 @@ flutter analyze
 flutter test
 ```
 
+## Wydania (GitHub Actions)
+
+Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) uruchamia się po tagu `v*` (lub ręcznie z `workflow_dispatch`) i dołącza artefakty do draftu wydania:
+
+| Platforma | Artefakt | Runner |
+| --- | --- | --- |
+| Windows | `.msi` / `.exe` (NSIS) | `windows-latest` |
+| Linux | `.deb`, `.AppImage`, `.rpm` | `ubuntu-22.04` |
+| macOS | `.dmg` (binarka universal: Apple Silicon + Intel) | `macos-latest` |
+| Android | `.apk` | `ubuntu-latest` |
+| iOS | niepodpisany `.ipa` | `macos-latest` |
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+Uwagi:
+
+- **iOS/macOS bez własnego Maca:** buildy iOS i macOS wykonuje runner macOS udostępniany przez GitHub Actions (tak jak w typowych poradnikach CI dla iOS). `xtool` (SwiftPM na Linux/Windows) nie obsługuje projektów Xcode/Flutter, dlatego nie jest tu używany.
+- **Podpisywanie:** artefakty są domyślnie niepodpisane. Do instalacji na iPhonie/iPadzie potrzebny jest certyfikat Apple (sekret `APPLE_CERTIFICATE` i profil), do sklepu Android keystore, do Windows certyfikat Authenticode, a do macOS notaryzacja. Bez nich instalatory działają tylko z obejściami systemowymi.
+- Lokalnie zweryfikowano build Windows; joby Linux/macOS/iOS są przeznaczone wyłącznie dla CI (wymagają środowisk tych systemów).
+
 ## Parowanie tablet–desktop
 
 1. Uruchom aplikację desktopową i otwórz widok **„Połączenie z tabletem”**.

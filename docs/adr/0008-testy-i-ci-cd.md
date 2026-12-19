@@ -14,7 +14,7 @@ Monorepo ma trzy toolchainy (Rust, Node, Flutter). Regresje dotyczą głównie p
 - **Flutter:** `flutter analyze` + `flutter test` (serializacja protokołu, widżety, eksport podpisu), `--coverage` w CI.
 - **E2E na żywo:** `ws_demo` + `scripts/mock_tablet_client.py`, a w UI desktopowym sterowanie przez CDP (WebView2 remote debugging) w środowisku deweloperskim.
 - **CI (`.github/workflows/ci.yml`):** trzy joby (Rust Windows, frontend Ubuntu, tablet Ubuntu) na push/PR.
-- **CD (`.github/workflows/release.yml`):** po tagu `v*` buduje instalki desktopu (tauri-action) i APK tabletu, dołącza do draftu wydania.
+- **CD (`.github/workflows/release.yml`):** po tagu `v*` buduje w macierzy Windows/Linux/macOS instalki desktopu (tauri-action, macOS universal) oraz APK Androida i niepodpisany IPA iOS (runner macOS), dołączając wszystko do draftu wydania.
 
 ## Konsekwencje
 
