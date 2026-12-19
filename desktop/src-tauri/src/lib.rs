@@ -2,6 +2,7 @@
 
 pub mod commands;
 pub mod db;
+pub mod formula;
 pub mod import_export;
 pub mod models;
 pub mod pairing;
@@ -13,7 +14,7 @@ use std::sync::Mutex;
 
 use commands::AppState;
 use tauri::{Emitter, Manager};
-use ws::{HubEvent, HubConfig, ServerContext};
+use ws::{HubConfig, HubEvent, ServerContext};
 
 /// Uruchamia aplikację Tauri: bazę SQLite, serwer LAN oraz mostek zdarzeń do UI.
 pub fn run() {
@@ -40,19 +41,27 @@ pub fn run() {
             // Serwer LAN (HTTP + WebSocket) na pierwszym wolnym porcie z zakresu 8765–8775.
             let server = match ws::bind_lan_listener() {
                 Ok(listener) => {
-                    let port = listener.local_addr().map(|a| a.port()).unwrap_or(ws::DEFAULT_PORT_START);
+                    let port = listener
+                        .local_addr()
+                        .map(|a| a.port())
+                        .unwrap_or(ws::DEFAULT_PORT_START);
                     let app_ctx = ctx.clone();
                     tauri::async_runtime::spawn(async move {
                         match tokio::net::TcpListener::from_std(listener) {
                             Ok(listener) => {
-                                if let Err(err) = axum::serve(listener, ws::router(app_ctx)).await {
+                                let app = ws::router(app_ctx)
+                                    .into_make_service_with_connect_info::<std::net::SocketAddr>();
+                                if let Err(err) = axum::serve(listener, app).await {
                                     eprintln!("Serwer LAN zakończył działanie: {err}");
                                 }
                             }
                             Err(err) => eprintln!("Nie udało się uruchomić serwera LAN: {err}"),
                         }
                     });
-                    Some(commands::ServerHandle { port, ctx: ctx.clone() })
+                    Some(commands::ServerHandle {
+                        port,
+                        ctx: ctx.clone(),
+                    })
                 }
                 Err(err) => {
                     eprintln!("{err}");
@@ -69,7 +78,12 @@ pub fn run() {
                         Ok(HubEvent::Status(status)) => {
                             let _ = handle.emit("tablet-status", status);
                         }
-                        Ok(HubEvent::SignatureSaved { request_id, record_id, column_id, signed_at }) => {
+                        Ok(HubEvent::SignatureSaved {
+                            request_id,
+                            record_id,
+                            column_id,
+                            signed_at,
+                        }) => {
                             let _ = handle.emit(
                                 "signature-saved",
                                 serde_json::json!({
@@ -86,7 +100,10 @@ pub fn run() {
                 }
             });
 
-            app.manage(AppState { db, server: Mutex::new(server) });
+            app.manage(AppState {
+                db,
+                server: Mutex::new(server),
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

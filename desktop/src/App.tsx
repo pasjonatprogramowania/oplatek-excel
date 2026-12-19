@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { FileText, Loader2, Smartphone, Table2 } from "lucide-react";
+import { FileText, Loader2, Moon, Smartphone, Sun, Table2 } from "lucide-react";
 import { api } from "./api";
 import { ConnectionPanel } from "./components/ConnectionPanel";
 import { DataTable } from "./components/DataTable";
@@ -13,6 +13,7 @@ import type {
 	TabletStatus,
 	Template,
 } from "./types";
+import { useTheme } from "./theme";
 
 type View = "table" | "template" | "connection";
 
@@ -33,6 +34,7 @@ const NAV_ITEMS: { id: View; label: string; icon: typeof Table2 }[] = [
 
 export default function App() {
 	const { toasts, toast, dismiss } = useToasts();
+	const { dark, toggle: toggleTheme } = useTheme();
 	const [view, setView] = useState<View>("table");
 	const [columns, setColumns] = useState<Column[]>([]);
 	const [records, setRecords] = useState<RecordRow[]>([]);
@@ -150,6 +152,18 @@ export default function App() {
 							<Loader2 className="h-3 w-3 animate-spin" /> Oczekuje podpis…
 						</button>
 					)}
+					<button
+						className="mt-2 flex w-full items-center justify-between rounded px-2 py-1 hover:bg-slate-100"
+						onClick={toggleTheme}
+						title="Przełącz motyw jasny/ciemny"
+					>
+						<span>{dark ? "Motyw ciemny" : "Motyw jasny"}</span>
+						{dark ? (
+							<Sun className="h-3.5 w-3.5" />
+						) : (
+							<Moon className="h-3.5 w-3.5" />
+						)}
+					</button>
 				</div>
 			</aside>
 

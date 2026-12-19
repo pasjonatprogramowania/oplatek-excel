@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
-import { COLUMN_TYPES, COLUMN_TYPE_LABELS } from "../labels";
+import { COLUMN_TYPES, COLUMN_TYPE_LABELS, FORMULA_HELP } from "../labels";
 import type { Column, ColumnType } from "../types";
 import { ConfirmDialog } from "./ui";
 import type { ToastKind } from "./ui";
@@ -20,6 +20,7 @@ export function ColumnsDialog({
 }: ColumnsDialogProps) {
 	const [newLabel, setNewLabel] = useState("");
 	const [newType, setNewType] = useState<ColumnType>("text");
+	const [newFormula, setNewFormula] = useState("");
 	const [required, setRequired] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [toDelete, setToDelete] = useState<Column | null>(null);
@@ -40,10 +41,17 @@ export function ColumnsDialog({
 	async function addColumn() {
 		if (!newLabel.trim()) return;
 		await run(
-			() => api.addColumn(newLabel.trim(), newType, required),
+			() =>
+				api.addColumn(
+					newLabel.trim(),
+					newType,
+					required,
+					newType === "formula" ? newFormula : null,
+				),
 			`Dodano kolumnę „${newLabel.trim()}”.`,
 		);
 		setNewLabel("");
+		setNewFormula("");
 		setRequired(false);
 	}
 
@@ -139,6 +147,21 @@ export function ColumnsDialog({
 						<Plus className="h-4 w-4" /> Dodaj
 					</button>
 				</div>
+				{newType === "formula" && (
+					<div className="mt-2">
+						<label className="label" htmlFor="new-column-formula">
+							Formuła
+						</label>
+						<input
+							id="new-column-formula"
+							className="field font-mono text-xs"
+							value={newFormula}
+							onChange={(event) => setNewFormula(event.target.value)}
+							placeholder="{{ile}} * 2"
+						/>
+						<p className="mt-1 text-xs text-slate-500">{FORMULA_HELP}</p>
+					</div>
+				)}
 				<p className="mt-2 text-xs text-slate-500">
 					Zmiana nazwy nie zmienia wewnętrznego klucza kolumny używanego w
 					szablonach (np. {"{{imie}}"}).
@@ -186,6 +209,7 @@ function ColumnRow({
 		label?: string;
 		colType?: ColumnType;
 		required?: boolean;
+		formula?: string;
 	}) => Promise<void>;
 	toast: (message: string, kind?: ToastKind) => void;
 }) {
@@ -211,6 +235,22 @@ function ColumnRow({
 							(event.target as HTMLInputElement).blur();
 					}}
 				/>
+				{column.colType === "formula" && (
+					<input
+						className="field mt-1 font-mono text-xs"
+						defaultValue={column.formula ?? ""}
+						placeholder="{{ile}} * 2"
+						onBlur={(event) => {
+							const value = event.target.value.trim();
+							if (value !== (column.formula ?? ""))
+								void onSave({ formula: value });
+						}}
+						onKeyDown={(event) => {
+							if (event.key === "Enter")
+								(event.target as HTMLInputElement).blur();
+						}}
+					/>
+				)}
 			</td>
 			<td className="px-3 py-1.5">
 				<select

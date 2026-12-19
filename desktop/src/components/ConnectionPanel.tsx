@@ -114,7 +114,7 @@ export function ConnectionPanel({ tabletStatus, toast }: ConnectionPanelProps) {
 
 					<div className="mt-5 flex flex-wrap items-start gap-6">
 						<div
-							className="rounded-xl border border-slate-200 bg-white p-3 [&_svg]:h-56 [&_svg]:w-56"
+							className="rounded-xl border border-slate-200 bg-white p-3 qr-surface [&_svg]:h-56 [&_svg]:w-56"
 							dangerouslySetInnerHTML={{ __html: sanitizedQr }}
 						/>
 						<div className="flex min-w-64 flex-1 flex-col gap-3">

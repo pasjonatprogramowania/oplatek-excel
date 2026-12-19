@@ -52,7 +52,11 @@ pub struct ConnectionInfo {
     pub warning: Option<String>,
 }
 
-fn pairing_to_connection_info(pairing: PairingInfo, server_running: bool, extra_warning: Option<String>) -> ConnectionInfo {
+fn pairing_to_connection_info(
+    pairing: PairingInfo,
+    server_running: bool,
+    extra_warning: Option<String>,
+) -> ConnectionInfo {
     let warning = match (pairing.warning, extra_warning) {
         (Some(a), Some(b)) => Some(format!("{a} {b}")),
         (Some(a), None) => Some(a),
@@ -86,9 +90,16 @@ fn connection_info(state: &AppState) -> Result<ConnectionInfo, String> {
     let server_warning = if server_running {
         None
     } else {
-        Some("Serwer LAN nie jest uruchomiony. Zrestartuj aplikację, aby spróbować ponownie.".to_string())
+        Some(
+            "Serwer LAN nie jest uruchomiony. Zrestartuj aplikację, aby spróbować ponownie."
+                .to_string(),
+        )
     };
-    Ok(pairing_to_connection_info(pairing, server_running, server_warning))
+    Ok(pairing_to_connection_info(
+        pairing,
+        server_running,
+        server_warning,
+    ))
 }
 
 fn server_context(state: &AppState) -> Result<ServerContext, String> {
@@ -113,7 +124,10 @@ pub async fn get_connection_info(state: State<'_, AppState>) -> Result<Connectio
 }
 
 #[tauri::command]
-pub async fn select_interface(ip: String, state: State<'_, AppState>) -> Result<ConnectionInfo, String> {
+pub async fn select_interface(
+    ip: String,
+    state: State<'_, AppState>,
+) -> Result<ConnectionInfo, String> {
     state.db.set_setting("lan_ip", &ip)?;
     connection_info(state.inner())
 }
@@ -150,10 +164,11 @@ pub async fn add_column(
     label: String,
     col_type: String,
     required: bool,
+    formula: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Column, String> {
     let col_type = ColumnType::parse(&col_type)?;
-    state.db.add_column(&label, col_type, required)
+    state.db.add_column(&label, col_type, required, formula)
 }
 
 #[tauri::command]
@@ -162,13 +177,16 @@ pub async fn update_column(
     label: Option<String>,
     col_type: Option<String>,
     required: Option<bool>,
+    formula: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Column, String> {
     let col_type = match col_type {
         Some(value) => Some(ColumnType::parse(&value)?),
         None => None,
     };
-    state.db.update_column(&id, label, col_type, required)
+    state
+        .db
+        .update_column(&id, label, col_type, required, formula)
 }
 
 #[tauri::command]
@@ -177,7 +195,10 @@ pub async fn delete_column(id: String, state: State<'_, AppState>) -> Result<(),
 }
 
 #[tauri::command]
-pub async fn reorder_columns(ids: Vec<String>, state: State<'_, AppState>) -> Result<Vec<Column>, String> {
+pub async fn reorder_columns(
+    ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<Column>, String> {
     state.db.reorder_columns(&ids)
 }
 
@@ -210,7 +231,11 @@ pub async fn delete_record(id: String, state: State<'_, AppState>) -> Result<(),
 // ---------- Podpisy ----------
 
 #[tauri::command]
-pub async fn clear_signature(record_id: String, column_id: String, state: State<'_, AppState>) -> Result<bool, String> {
+pub async fn clear_signature(
+    record_id: String,
+    column_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
     state.db.clear_signature(&record_id, &column_id)
 }
 
@@ -232,7 +257,10 @@ pub async fn get_template(id: String, state: State<'_, AppState>) -> Result<Temp
 }
 
 #[tauri::command]
-pub async fn save_template(template: Template, state: State<'_, AppState>) -> Result<Template, String> {
+pub async fn save_template(
+    template: Template,
+    state: State<'_, AppState>,
+) -> Result<Template, String> {
     state.db.save_template(template)
 }
 
@@ -251,9 +279,11 @@ pub async fn export_xlsx(
 ) -> Result<ExportSummary, String> {
     let db = state.db.clone();
     let path = path_from_string(path);
-    tauri::async_runtime::spawn_blocking(move || import_export::export_xlsx(&db, &path, embed_signatures))
-        .await
-        .map_err(|e| format!("Błąd zadania eksportu: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        import_export::export_xlsx(&db, &path, embed_signatures)
+    })
+    .await
+    .map_err(|e| format!("Błąd zadania eksportu: {e}"))?
 }
 
 #[tauri::command]
@@ -266,7 +296,10 @@ pub async fn export_csv(path: String, state: State<'_, AppState>) -> Result<Expo
 }
 
 #[tauri::command]
-pub async fn import_preview(path: String, state: State<'_, AppState>) -> Result<ImportPreview, String> {
+pub async fn import_preview(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<ImportPreview, String> {
     let db = state.db.clone();
     let path = path_from_string(path);
     tauri::async_runtime::spawn_blocking(move || import_export::import_preview(&db, &path))
@@ -297,7 +330,7 @@ pub struct PdfOptions {
 
 #[tauri::command]
 pub async fn generate_pdf(
-    record_id: String,
+    record_id: Option<String>,
     template_id: String,
     path: String,
     state: State<'_, AppState>,
@@ -305,16 +338,18 @@ pub async fn generate_pdf(
     let db = state.db.clone();
     let path = path_from_string(path);
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes = pdf::render_record_pdf(&db, &record_id, &template_id)?;
+        let document = pdf::render_records_pdf(&db, &template_id, record_id.as_deref())?;
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("Nie udało się utworzyć katalogu docelowego: {e}"))?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Nie udało się utworzyć katalogu docelowego: {e}"))?;
             }
         }
-        std::fs::write(&path, &bytes).map_err(|e| format!("Nie udało się zapisać pliku PDF: {e}"))?;
+        std::fs::write(&path, &document.pdf)
+            .map_err(|e| format!("Nie udało się zapisać pliku PDF: {e}"))?;
         Ok(ExportSummary {
             path: path.display().to_string(),
-            rows: 1,
+            rows: document.rows,
             columns: 1,
             embedded_signatures: 0,
         })

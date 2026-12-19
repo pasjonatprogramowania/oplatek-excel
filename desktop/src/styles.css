@@ -12,10 +12,45 @@ body,
 
 body {
   margin: 0;
-  background: #f6f7f9;
+  background: #e9ebee;
   color: #0f172a;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+}
+
+/*
+ * Jasny motyw: przygaszone powierzchnie zamiast rażącej bieli.
+ * Reguły są poza @layer, więc nadpisują utylity Tailwind; elementy, które
+ * reprezentują papier/obrazy (kartka dokumentu, podpis, QR), pozostają białe.
+ */
+.bg-white {
+  background-color: #f5f6f8;
+}
+.bg-slate-50 {
+  background-color: #eceef1;
+}
+.bg-slate-100 {
+  background-color: #e3e6ea;
+}
+.hover\:bg-slate-50:hover {
+  background-color: #eceef1;
+}
+.hover\:bg-slate-100:hover {
+  background-color: #e3e6ea;
+}
+.border-slate-100 {
+  border-color: #e2e4e8;
+}
+.border-slate-200 {
+  border-color: #d6d9de;
+}
+.border-slate-300 {
+  border-color: #c5c9cf;
+}
+.paper-sheet,
+.signature-preview,
+.qr-surface {
+  background-color: #ffffff;
 }
 
 /* Wspólne klasy przycisków i pól (biurowy, wysoki kontrast). */
@@ -101,4 +136,283 @@ body {
 .paper-a5 {
   width: 100%;
   max-width: 559px;
+}
+
+/*
+ * Motyw ciemny.
+ *
+ * Aplikacja jest zbudowana z utilitów Tailwind w jasnej palecie biurowej. Zamiast
+ * dublować każdy className wariantem `dark:` w kilkunastu komponentach, motyw ciemny
+ * jest jedną warstwą nadpisań w tym pliku (reguły poza @layer wygrywają z utilitami).
+ * Kartka dokumentu, podglądy podpisów i kod QR pozostają jasne, bo reprezentują
+ * papier/obrazy, które i tak są białe po wydrukowaniu.
+ */
+.dark body {
+  background: #0b0b0d;
+  color: #f2f2f5;
+}
+
+/* Powierzchnie */
+.dark .bg-white {
+  background-color: #16161b;
+}
+.dark .bg-slate-50 {
+  background-color: #1b1b20;
+}
+.dark .bg-slate-100 {
+  background-color: #202027;
+}
+.dark .bg-slate-900 {
+  background-color: #f2f2f5;
+  color: #0b0b0d;
+}
+.dark .hover\:bg-slate-50:hover,
+.dark .hover\:bg-slate-50\/60:hover {
+  background-color: #202027;
+}
+.dark .hover\:bg-slate-100:hover {
+  background-color: #26262e;
+}
+.dark .hover\:bg-black\/5:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+.dark .hover\:text-slate-900:hover {
+  color: #ffffff;
+}
+
+/* Tekst */
+.dark .text-slate-900,
+.dark .text-slate-800,
+.dark .text-slate-700 {
+  color: #f2f2f5;
+}
+.dark .text-slate-600,
+.dark .text-slate-500 {
+  color: #9a9aa6;
+}
+.dark .text-slate-400 {
+  color: #6b6b76;
+}
+.dark .text-slate-300 {
+  color: #4a4a55;
+}
+
+/* Obramowania */
+.dark .border-slate-100,
+.dark .border-slate-200,
+.dark .border-slate-300 {
+  border-color: #2a2a33;
+}
+
+/* Komponenty (klasy z @layer components) */
+.dark .field {
+  background-color: #1b1b20;
+  border-color: #2a2a33;
+  color: #f2f2f5;
+}
+.dark .field::placeholder {
+  color: #6b6b76;
+}
+.dark .btn-primary {
+  background-color: #f2f2f5;
+  color: #0b0b0d;
+}
+.dark .btn-primary:hover {
+  background-color: #d8d8e0;
+}
+.dark .btn-secondary {
+  background-color: #1b1b20;
+  border-color: #2a2a33;
+  color: #f2f2f5;
+}
+.dark .btn-secondary:hover {
+  background-color: #26262e;
+}
+.dark .btn-ghost {
+  color: #b9b9c2;
+}
+.dark .btn-ghost:hover {
+  background-color: #26262e;
+  color: #ffffff;
+}
+.dark .label {
+  color: #9a9aa6;
+}
+
+/* Stany kolorowe */
+.dark .bg-emerald-50 {
+  background-color: rgba(52, 211, 153, 0.12);
+}
+.dark .border-emerald-300 {
+  border-color: rgba(52, 211, 153, 0.4);
+}
+.dark .text-emerald-900,
+.dark .text-emerald-600 {
+  color: #6ee7b7;
+}
+.dark .bg-red-50 {
+  background-color: rgba(248, 113, 113, 0.12);
+}
+.dark .hover\:bg-red-50:hover {
+  background-color: rgba(248, 113, 113, 0.16);
+}
+.dark .border-red-300 {
+  border-color: rgba(248, 113, 113, 0.4);
+}
+.dark .text-red-900,
+.dark .text-red-800,
+.dark .text-red-700,
+.dark .text-red-600,
+.dark .text-red-500 {
+  color: #fca5a5;
+}
+.dark .bg-red-600 {
+  background-color: #dc2626;
+  color: #ffffff;
+}
+.dark .bg-amber-50 {
+  background-color: rgba(251, 191, 36, 0.12);
+}
+.dark .hover\:bg-amber-100:hover {
+  background-color: rgba(251, 191, 36, 0.2);
+}
+.dark .border-amber-200,
+.dark .border-amber-300 {
+  border-color: rgba(251, 191, 36, 0.35);
+}
+.dark .text-amber-900,
+.dark .text-amber-800 {
+  color: #fcd34d;
+}
+
+/* Cienie i ring */
+.dark .shadow-md,
+.dark .shadow-lg,
+.dark .shadow-2xl {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+.dark .ring-slate-200 {
+  --tw-ring-color: #2a2a33;
+}
+
+/* Elementy, które muszą pozostać jasne (papier, podpisy, QR) */
+.dark .paper-sheet {
+  background-color: #ffffff;
+}
+.dark .paper-sheet .text-slate-900 {
+  color: #0f172a;
+}
+.dark .paper-sheet .text-slate-500 {
+  color: #64748b;
+}
+.dark .paper-sheet .text-slate-400 {
+  color: #94a3b8;
+}
+.dark .paper-sheet .border-slate-300,
+.dark .paper-sheet .border-slate-500 {
+  border-color: #64748b;
+}
+.dark .signature-preview,
+.dark .qr-surface {
+  background-color: #ffffff;
+}
+.dark .md-preview code {
+  background: #26262e;
+}
+.dark .paper-sheet .md-preview code {
+  background: #f1f5f9;
+}
+
+/* Edytor w stylu Notion (TipTap) */
+.notion-editor .ProseMirror {
+  min-height: 130px;
+  outline: none;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.notion-editor .ProseMirror > * + * {
+  margin-top: 0.4em;
+}
+.notion-editor .ProseMirror h1 {
+  font-size: 1.6em;
+  font-weight: 700;
+}
+.notion-editor .ProseMirror h2 {
+  font-size: 1.3em;
+  font-weight: 700;
+}
+.notion-editor .ProseMirror h3 {
+  font-size: 1.1em;
+  font-weight: 600;
+}
+.notion-editor .ProseMirror ul {
+  list-style: disc;
+  padding-left: 1.3em;
+}
+.notion-editor .ProseMirror ol {
+  list-style: decimal;
+  padding-left: 1.3em;
+}
+.notion-editor .ProseMirror code {
+  background: #eef0f3;
+  border-radius: 4px;
+  padding: 0 0.25em;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.9em;
+}
+.notion-editor .ProseMirror blockquote {
+  border-left: 3px solid #cbd5e1;
+  padding-left: 0.8em;
+  color: #475569;
+}
+.notion-editor .ProseMirror hr {
+  border: 0;
+  border-top: 1px solid #cbd5e1;
+  margin: 0.6em 0;
+}
+.notion-editor .ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.95em;
+}
+.notion-editor .ProseMirror th,
+.notion-editor .ProseMirror td {
+  border: 1px solid #d6d9de;
+  padding: 4px 6px;
+  vertical-align: top;
+}
+.notion-editor .ProseMirror th {
+  background: #eceef1;
+  font-weight: 600;
+}
+.notion-editor .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: #94a3b8;
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+.dark .notion-editor .ProseMirror code {
+  background: #26262e;
+}
+.dark .notion-editor .ProseMirror blockquote {
+  border-color: #2a2a33;
+  color: #9a9aa6;
+}
+.dark .notion-editor .ProseMirror th {
+  background: #202027;
+}
+.dark .notion-editor .ProseMirror th,
+.dark .notion-editor .ProseMirror td {
+  border-color: #2a2a33;
+}
+
+/* Równowaga zawijania nagłówków w podglądzie dokumentu. */
+.md-preview h1,
+.md-preview h2,
+.md-preview h3,
+.notion-editor .ProseMirror h1,
+.notion-editor .ProseMirror h2,
+.notion-editor .ProseMirror h3 {
+  text-wrap: balance;
 }

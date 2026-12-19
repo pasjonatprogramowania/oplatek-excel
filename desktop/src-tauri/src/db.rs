@@ -17,6 +17,7 @@ use crate::models::{
 
 pub const MAX_LABEL_CHARS: usize = 80;
 pub const MAX_TEMPLATE_BLOCKS: usize = 200;
+pub const MAX_FORMULA_CHARS: usize = 500;
 
 /// Data i czas w formacie RFC 3339 (UTC).
 pub fn now_iso() -> String {
@@ -47,12 +48,71 @@ fn validate_label(label: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+fn validate_formula(formula: Option<String>) -> Result<Option<String>, String> {
+    match formula {
+        None => Ok(None),
+        Some(text) => {
+            let trimmed = text.trim().to_string();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if trimmed.chars().count() > MAX_FORMULA_CHARS {
+                return Err(format!(
+                    "Formuła może mieć maksymalnie {MAX_FORMULA_CHARS} znaków."
+                ));
+            }
+            Ok(Some(trimmed))
+        }
+    }
+}
+
 fn parse_values(values_json: &str) -> Result<Map<String, Value>, String> {
     let value: Value =
         serde_json::from_str(values_json).map_err(|e| format!("Uszkodzone dane wiersza: {e}"))?;
     match value {
         Value::Object(map) => Ok(map),
         _ => Err("Uszkodzone dane wiersza: oczekiwano obiektu JSON.".into()),
+    }
+}
+
+/// Dopisuje do wartości wiersza wyniki kolumn typu „formuła” (bez nadpisywania danych źródłowych).
+fn apply_formulas(
+    columns: &[Column],
+    all_rows: &[Map<String, Value>],
+    values: &mut Map<String, Value>,
+) {
+    let formula_columns: Vec<&Column> = columns
+        .iter()
+        .filter(|column| {
+            column.col_type == ColumnType::Formula
+                && column
+                    .formula
+                    .as_deref()
+                    .is_some_and(|formula| !formula.trim().is_empty())
+        })
+        .collect();
+    if formula_columns.is_empty() {
+        return;
+    }
+    let row_snapshot = values.clone();
+    for column in formula_columns {
+        let formula = column.formula.as_deref().unwrap_or_default();
+        let ctx = crate::formula::FormulaContext {
+            columns,
+            row_values: &row_snapshot,
+            all_rows,
+        };
+        match crate::formula::evaluate(formula, &ctx) {
+            Ok(Value::Null) => {
+                values.remove(&column.id);
+            }
+            Ok(value) => {
+                values.insert(column.id.clone(), value);
+            }
+            Err(err) => {
+                values.insert(column.id.clone(), Value::String(format!("#BŁĄD!: {err}")));
+            }
+        }
     }
 }
 
@@ -72,6 +132,7 @@ fn column_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Column> {
         col_type,
         position: row.get(4)?,
         required: row.get::<_, i64>(5)? != 0,
+        formula: row.get(6)?,
     })
 }
 
@@ -247,8 +308,12 @@ impl Db {
 
     pub fn list_columns(&self) -> Result<Vec<Column>, String> {
         let conn = self.lock();
+        Self::load_columns(&conn)
+    }
+
+    fn load_columns(conn: &Connection) -> Result<Vec<Column>, String> {
         let mut stmt = conn
-            .prepare("SELECT id, \"key\", label, col_type, position, required FROM columns ORDER BY position ASC, rowid ASC")
+            .prepare("SELECT id, \"key\", label, col_type, position, required, formula FROM columns ORDER BY position ASC, rowid ASC")
             .map_err(db_err)?;
         let rows = stmt.query_map([], column_from_row).map_err(db_err)?;
         let mut out = Vec::new();
@@ -261,7 +326,7 @@ impl Db {
     pub fn get_column(&self, id: &str) -> Result<Column, String> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id, \"key\", label, col_type, position, required FROM columns WHERE id = ?1",
+            "SELECT id, \"key\", label, col_type, position, required, formula FROM columns WHERE id = ?1",
             params![id],
             column_from_row,
         )
@@ -275,8 +340,10 @@ impl Db {
         label: &str,
         col_type: ColumnType,
         required: bool,
+        formula: Option<String>,
     ) -> Result<Column, String> {
         let label = validate_label(label)?;
+        let formula = validate_formula(formula)?;
         let conn = self.lock();
         let existing_keys: Vec<String> = {
             let mut stmt = conn
@@ -312,10 +379,11 @@ impl Db {
             col_type,
             position: next_position,
             required,
+            formula,
         };
         conn.execute(
-            "INSERT INTO columns (id, \"key\", label, col_type, position, required) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![col.id, col.key, col.label, col.col_type.as_str(), col.position, col.required as i64],
+            "INSERT INTO columns (id, \"key\", label, col_type, position, required, formula) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![col.id, col.key, col.label, col.col_type.as_str(), col.position, col.required as i64, col.formula],
         )
         .map_err(db_err)?;
         Ok(col)
@@ -327,6 +395,7 @@ impl Db {
         label: Option<String>,
         col_type: Option<ColumnType>,
         required: Option<bool>,
+        formula: Option<String>,
     ) -> Result<Column, String> {
         let mut col = self.get_column(id)?;
         if let Some(label) = label {
@@ -338,13 +407,20 @@ impl Db {
         if let Some(required) = required {
             col.required = required;
         }
+        if let Some(formula) = formula {
+            col.formula = validate_formula(Some(formula))?;
+        }
+        if col.col_type != ColumnType::Formula {
+            col.formula = None;
+        }
         let conn = self.lock();
         conn.execute(
-            "UPDATE columns SET label = ?1, col_type = ?2, required = ?3 WHERE id = ?4",
+            "UPDATE columns SET label = ?1, col_type = ?2, required = ?3, formula = ?4 WHERE id = ?5",
             params![
                 col.label,
                 col.col_type.as_str(),
                 col.required as i64,
+                col.formula,
                 col.id
             ],
         )
@@ -460,7 +536,27 @@ impl Db {
 
     pub fn get_record(&self, id: &str) -> Result<Record, String> {
         let conn = self.lock();
-        Self::load_record(&conn, id)
+        let mut record = Self::load_record(&conn, id)?;
+        let columns = Self::load_columns(&conn)?;
+        if columns.iter().any(|c| c.col_type == ColumnType::Formula) {
+            let all_rows = Self::load_all_values(&conn)?;
+            apply_formulas(&columns, &all_rows, &mut record.values);
+        }
+        Ok(record)
+    }
+
+    fn load_all_values(conn: &Connection) -> Result<Vec<Map<String, Value>>, String> {
+        let mut stmt = conn
+            .prepare("SELECT values_json FROM records ORDER BY rowid ASC")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(parse_values(&row.map_err(db_err)?)?);
+        }
+        Ok(out)
     }
 
     pub fn list_records(&self) -> Result<Vec<Record>, String> {
@@ -522,6 +618,15 @@ impl Db {
                 updated_at,
             });
         }
+        drop(stmt);
+        let columns = Self::load_columns(&conn)?;
+        if columns.iter().any(|c| c.col_type == ColumnType::Formula) {
+            let all_rows: Vec<Map<String, Value>> =
+                out.iter().map(|record| record.values.clone()).collect();
+            for record in out.iter_mut() {
+                apply_formulas(&columns, &all_rows, &mut record.values);
+            }
+        }
         Ok(out)
     }
 
@@ -535,7 +640,7 @@ impl Db {
         let mut clean = Map::new();
         if let Some(vals) = values {
             for col in &columns {
-                if col.col_type == ColumnType::Signature {
+                if matches!(col.col_type, ColumnType::Signature | ColumnType::Formula) {
                     continue;
                 }
                 if let Some(value) = vals.get(&col.id) {
@@ -591,7 +696,7 @@ impl Db {
             let Some(col) = columns.iter().find(|c| c.id == column_id) else {
                 continue;
             };
-            if col.col_type == ColumnType::Signature {
+            if matches!(col.col_type, ColumnType::Signature | ColumnType::Formula) {
                 continue;
             }
             validate_cell_value(&value)?;
@@ -840,6 +945,14 @@ fn run_migrations(conn: &mut Connection) -> Result<(), String> {
         .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
     }
+    if version < 2 {
+        // v2: formuły kolumn (arkuszowe funkcje obliczane w backendzie).
+        conn.execute_batch(
+            "ALTER TABLE columns ADD COLUMN formula TEXT;
+             PRAGMA user_version = 2;",
+        )
+        .map_err(db_err)?;
+    }
     Ok(())
 }
 
@@ -887,17 +1000,19 @@ mod tests {
     #[test]
     fn dynamic_columns_keep_stable_key_and_id() {
         let db = Db::open_in_memory().unwrap();
-        let col = db.add_column("Żółć Gęślą", ColumnType::Text, true).unwrap();
+        let col = db
+            .add_column("Żółć Gęślą", ColumnType::Text, true, None)
+            .unwrap();
         assert_eq!(col.key, "zolc_gesla");
         let renamed = db
-            .update_column(&col.id, Some("Nowa nazwa".into()), None, None)
+            .update_column(&col.id, Some("Nowa nazwa".into()), None, None, None)
             .unwrap();
         assert_eq!(renamed.id, col.id);
         assert_eq!(renamed.key, "zolc_gesla");
         assert_eq!(renamed.label, "Nowa nazwa");
         // kolizja klucza
         let col2 = db
-            .add_column("Nowa nazwa", ColumnType::Number, false)
+            .add_column("Nowa nazwa", ColumnType::Number, false, None)
             .unwrap();
         assert_eq!(col2.key, "nowa_nazwa");
         assert_ne!(col2.key, renamed.key);
@@ -985,7 +1100,7 @@ mod tests {
         assert!(db.signature_blobs(&r1.id).unwrap().is_empty());
 
         let extra = db
-            .add_column("Podpis 2", ColumnType::Signature, false)
+            .add_column("Podpis 2", ColumnType::Signature, false, None)
             .unwrap();
         db.save_signature(&r1.id, &extra.id, &png, "2026-12-19T14:30:00Z")
             .unwrap();
@@ -1044,5 +1159,95 @@ mod tests {
         let mut invalid = Map::new();
         invalid.insert("imie".into(), json!({"x": 1}));
         assert!(db.update_record(&rec.id, invalid).is_err());
+    }
+
+    #[test]
+    fn formula_columns_are_computed_like_spreadsheet() {
+        let db = Db::open_in_memory().unwrap();
+        let r1 = db
+            .create_record(
+                Some([("ile".to_string(), json!(2))].into_iter().collect()),
+                false,
+            )
+            .unwrap();
+        db.create_record(
+            Some([("ile".to_string(), json!(3))].into_iter().collect()),
+            false,
+        )
+        .unwrap();
+
+        let doubler = db
+            .add_column(
+                "Podwójna ilość",
+                ColumnType::Formula,
+                false,
+                Some("{{ile}} * 2".into()),
+            )
+            .unwrap();
+        assert_eq!(doubler.formula.as_deref(), Some("{{ile}} * 2"));
+        let records = db.list_records().unwrap();
+        assert_eq!(records[0].values.get(&doubler.id), Some(&json!(4)));
+        assert_eq!(records[1].values.get(&doubler.id), Some(&json!(6)));
+
+        // Agregaty po wszystkich wierszach (także dla pojedynczego wiersza).
+        let suma = db
+            .add_column(
+                "Suma",
+                ColumnType::Formula,
+                false,
+                Some("SUM({{ile}})".into()),
+            )
+            .unwrap();
+        assert_eq!(
+            db.list_records().unwrap()[0].values.get(&suma.id),
+            Some(&json!(5))
+        );
+        assert_eq!(
+            db.get_record(&r1.id).unwrap().values.get(&suma.id),
+            Some(&json!(5))
+        );
+
+        // Błędna formuła nie wywraca aplikacji: pokazuje #BŁĄD!.
+        let bad = db
+            .add_column(
+                "Błąd",
+                ColumnType::Formula,
+                false,
+                Some("NIEZNANA(1)".into()),
+            )
+            .unwrap();
+        let value = db.list_records().unwrap()[0]
+            .values
+            .get(&bad.id)
+            .cloned()
+            .unwrap();
+        assert!(value.as_str().unwrap().starts_with("#BŁĄD!"));
+
+        // Zmiana wartości źródłowej natychmiast przelicza formułę.
+        db.update_record(
+            &r1.id,
+            [("ile".to_string(), json!(10))].into_iter().collect(),
+        )
+        .unwrap();
+        assert_eq!(
+            db.list_records().unwrap()[0].values.get(&doubler.id),
+            Some(&json!(20))
+        );
+
+        // Formuły są tylko do odczytu (nie da się nadpisać wartości).
+        let mut patch = Map::new();
+        patch.insert(doubler.id.clone(), json!(999));
+        let updated = db.update_record(&r1.id, patch).unwrap();
+        assert_ne!(updated.values.get(&doubler.id), Some(&json!(999)));
+
+        // Zmiana typu kolumny na nie-formułę czyści formułę.
+        let changed = db
+            .update_column(&doubler.id, None, Some(ColumnType::Text), None, None)
+            .unwrap();
+        assert_eq!(changed.formula, None);
+        assert!(db.list_records().unwrap()[0]
+            .values
+            .get(&doubler.id)
+            .is_none());
     }
 }

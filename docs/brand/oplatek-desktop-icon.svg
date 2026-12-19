@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">Katalog opłatka — ikona aplikacji</title>
+  <defs>
+    <clipPath id="wafer">
+      <circle cx="256" cy="256" r="150" />
+    </clipPath>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#101014" />
+  <circle cx="256" cy="256" r="150" fill="#F4E2BE" />
+  <g clip-path="url(#wafer)" stroke="#101014" stroke-width="10">
+    <circle cx="256" cy="256" r="150" fill="none" stroke-width="12" />
+    <path d="M256 96v320M96 256h320" />
+    <path d="M150 150l212 212M362 150 150 362" opacity=".18" />
+  </g>
+  <!-- lista rekordów w dolnej ćwiartce -->
+  <g stroke="#101014" stroke-width="12" stroke-linecap="round">
+    <path d="M300 300h64M300 330h44M300 360h56" />
+  </g>
+  <!-- pieczęć potwierdzenia -->
+  <circle cx="352" cy="176" r="46" fill="#FFB86B" stroke="#101014" stroke-width="10" />
+  <path d="m330 176 14 15 30-31" fill="none" stroke="#101014" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

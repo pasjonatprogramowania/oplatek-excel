@@ -17,10 +17,17 @@ async fn main() -> Result<(), String> {
     let auto_request = std::env::args().any(|arg| arg == "--auto-request");
     let db = Db::open_in_memory()?;
     let token = db.session_token()?;
-    let host_name = hostname::get().ok().and_then(|h| h.into_string().ok()).unwrap_or_else(|| "OPLATEK-DEMO".into());
+    let host_name = hostname::get()
+        .ok()
+        .and_then(|h| h.into_string().ok())
+        .unwrap_or_else(|| "OPLATEK-DEMO".into());
     let listener = bind_lan_listener()?;
-    let port = listener.local_addr().map_err(|e| format!("Błąd gniazda: {e}"))?.port();
-    let listener = tokio::net::TcpListener::from_std(listener).map_err(|e| format!("Błąd gniazda: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Błąd gniazda: {e}"))?
+        .port();
+    let listener =
+        tokio::net::TcpListener::from_std(listener).map_err(|e| format!("Błąd gniazda: {e}"))?;
 
     let ctx = ServerContext {
         db,
@@ -41,7 +48,13 @@ async fn main() -> Result<(), String> {
     let _ = std::io::stdout().flush();
 
     let app = router(ctx.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+    });
 
     if auto_request {
         let ctx = ctx.clone();
@@ -58,7 +71,9 @@ async fn main() -> Result<(), String> {
                         }
                     };
                     match ctx.hub.request_signature(&ctx, &record.id, "podpis") {
-                        Ok(info) => println!("[auto] wysłano SIGNATURE_REQUEST {}", info.request_id),
+                        Ok(info) => {
+                            println!("[auto] wysłano SIGNATURE_REQUEST {}", info.request_id)
+                        }
                         Err(err) => println!("[auto] nie wysłano żądania: {err}"),
                     }
                     break;
@@ -76,7 +91,10 @@ async fn main() -> Result<(), String> {
                 "connected={} device={:?} pending={:?}",
                 status.connected,
                 status.device_name,
-                status.pending_request.as_ref().map(|p| p.request_id.clone())
+                status
+                    .pending_request
+                    .as_ref()
+                    .map(|p| p.request_id.clone())
             );
             if summary != last {
                 println!("[status] {summary}");
@@ -86,7 +104,9 @@ async fn main() -> Result<(), String> {
         }
     });
 
-    tokio::signal::ctrl_c().await.map_err(|e| format!("Błąd sygnału: {e}"))?;
+    tokio::signal::ctrl_c()
+        .await
+        .map_err(|e| format!("Błąd sygnału: {e}"))?;
     status_task.abort();
     server.abort();
     Ok(())

@@ -47,6 +47,7 @@ csv = "1"
 typst = "0.15"
 typst-pdf = "0.15"
 typst-layout = "0.15"
+typst-render = "0.15"
 typst-as-lib = "0.18"
 
 [dev-dependencies]

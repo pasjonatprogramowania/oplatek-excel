@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">Oplatek Pad — ikona aplikacji tabletowej</title>
+  <defs>
+    <clipPath id="wafer">
+      <circle cx="256" cy="256" r="150" />
+    </clipPath>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#0B0B0D" />
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#F2F2F5" stroke-width="12" />
+  <g clip-path="url(#wafer)">
+    <path d="M128 300c46-52 74 34 118-8 34-32 52 26 82 0 20-18 34-2 56-18" fill="none" stroke="#FFB86B" stroke-width="16" stroke-linecap="round" />
+    <path d="M256 106v120M256 286v120M106 256h120M286 256h120" stroke="#F2F2F5" stroke-width="7" opacity=".35" />
+  </g>
+  <g transform="rotate(38 356 300)">
+    <path d="M356 236l34 34-62 62-34-34z" fill="#F2F2F5" />
+    <path d="M294 298l-12 34 34-12z" fill="#FFB86B" />
+  </g>
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#F2F2F5" stroke-width="12" />
+</svg>

@@ -52,6 +52,15 @@ function recordName(record: RecordRow, columns: Column[]): string {
 	return parts.join(" ") || "wiersz";
 }
 
+function safeFilePart(value: string): string {
+	return (
+		value
+			.replace(/[^\p{L}\p{N} -]+/gu, "")
+			.trim()
+			.replace(/\s+/g, "-") || "wiersz"
+	);
+}
+
 /** Główny widok tabeli danych (Excel-like). */
 export function DataTable({
 	columns,
@@ -73,7 +82,10 @@ export function DataTable({
 	const [showExport, setShowExport] = useState(false);
 	const [toDelete, setToDelete] = useState<RecordRow | null>(null);
 	const [clearAll, setClearAll] = useState(false);
-	const [pdfRecord, setPdfRecord] = useState<RecordRow | null>(null);
+	const [pdfDialog, setPdfDialog] = useState<{
+		scope: "row" | "all";
+		recordId: string | null;
+	} | null>(null);
 	const [pdfTemplateId, setPdfTemplateId] = useState(templates[0]?.id ?? "");
 	const [openAfterSave, setOpenAfterSave] = useState(true);
 	const [busy, setBusy] = useState(false);
@@ -196,25 +208,31 @@ export function DataTable({
 	}
 
 	async function generatePdf() {
-		if (!pdfRecord) return;
+		if (!pdfDialog) return;
+		const record = pdfDialog.recordId
+			? records.find((item) => item.id === pdfDialog.recordId)
+			: undefined;
 		try {
 			const template = templates.find((item) => item.id === pdfTemplateId);
 			const path = await save({
-				defaultPath: `oplatek-${
-					recordName(pdfRecord, columns)
-						.replace(/[^\p{L}\p{N} -]+/gu, "")
-						.trim() || "wiersz"
-				}.pdf`,
+				defaultPath:
+					pdfDialog.scope === "row" && record
+						? `oplatek-${safeFilePart(recordName(record, columns))}.pdf`
+						: "oplatek-dokument.pdf",
 				filters: [{ name: "PDF", extensions: ["pdf"] }],
 			});
 			if (!path) return;
 			setBusy(true);
-			const summary = await api.generatePdf(pdfRecord.id, pdfTemplateId, path);
+			const summary = await api.generatePdf(
+				pdfDialog.scope === "row" ? pdfDialog.recordId : null,
+				pdfTemplateId,
+				path,
+			);
 			toast(
 				`Zapisano PDF (${template?.name ?? "szablon"}) do ${summary.path}.`,
 				"success",
 			);
-			setPdfRecord(null);
+			setPdfDialog(null);
 			if (openAfterSave) {
 				await openPath(path);
 			}
@@ -283,6 +301,16 @@ export function DataTable({
 						</>
 					)}
 				</div>
+				<button
+					className="btn-secondary"
+					onClick={() =>
+						setPdfDialog(
+							(current) => current ?? { scope: "all", recordId: null },
+						)
+					}
+				>
+					<FileText className="h-4 w-4" /> Dokument PDF
+				</button>
 				<button
 					className="btn-secondary text-red-700 hover:bg-red-50"
 					onClick={() => setClearAll(true)}
@@ -378,7 +406,7 @@ export function DataTable({
 											className="btn-ghost !p-1"
 											title="Generuj PDF"
 											onClick={() => {
-												setPdfRecord(record);
+												setPdfDialog({ scope: "row", recordId: record.id });
 												setPdfTemplateId(
 													(current) => current || templates[0]?.id || "",
 												);
@@ -424,14 +452,44 @@ export function DataTable({
 					<ImportWizard columns={columns} onImported={onReload} toast={toast} />
 				</Modal>
 			)}
-			{pdfRecord && (
-				<Modal title="Generuj PDF" onClose={() => setPdfRecord(null)}>
+			{pdfDialog && (
+				<Modal title="Generuj PDF" onClose={() => setPdfDialog(null)}>
 					<div className="flex flex-col gap-4">
-						<div>
-							<p className="text-sm text-slate-600">
-								Wiersz: <strong>{recordName(pdfRecord, columns)}</strong>
-							</p>
+						<div className="flex flex-wrap items-center gap-4 text-sm text-slate-600">
+							<label className="flex items-center gap-2">
+								<input
+									type="radio"
+									checked={pdfDialog.scope === "all"}
+									onChange={() =>
+										setPdfDialog({ scope: "all", recordId: pdfDialog.recordId })
+									}
+								/>
+								Wszystkie wiersze ({records.length}) — jeden PDF, wiersz na
+								stronę
+							</label>
+							<label className="flex items-center gap-2">
+								<input
+									type="radio"
+									checked={pdfDialog.scope === "row"}
+									disabled={!pdfDialog.recordId}
+									onChange={() =>
+										setPdfDialog({ scope: "row", recordId: pdfDialog.recordId })
+									}
+								/>
+								Wybrany wiersz
+							</label>
 						</div>
+						{pdfDialog.scope === "row" && pdfDialog.recordId && (
+							<p className="text-sm text-slate-600">
+								Wiersz:{" "}
+								<strong>
+									{recordName(
+										records.find((item) => item.id === pdfDialog.recordId)!,
+										columns,
+									)}
+								</strong>
+							</p>
+						)}
 						<div>
 							<label className="label" htmlFor="pdf-template">
 								Szablon dokumentu
@@ -460,7 +518,7 @@ export function DataTable({
 						<div className="flex justify-end gap-2">
 							<button
 								className="btn-secondary"
-								onClick={() => setPdfRecord(null)}
+								onClick={() => setPdfDialog(null)}
 							>
 								Anuluj
 							</button>

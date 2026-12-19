@@ -102,7 +102,23 @@ fn interpolate_variable(key: &str, ctx: &InlineContext<'_>) -> String {
     }
 }
 
-/// Konwertuje fragment Markdown (bold, italic, zmienne `{{key}}`) na znaczniki Typst.
+/// Waliduje kolor w formacie #rgb / #rrggbb i zwraca postać #rrggbb dla Typst.
+fn typst_hex_color(value: &str) -> Option<String> {
+    let hex = value.trim().strip_prefix('#')?;
+    let expanded = match hex.len() {
+        3 => hex.chars().flat_map(|c| [c, c]).collect::<String>(),
+        6 => hex.to_string(),
+        _ => return None,
+    };
+    if expanded.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(format!("#{expanded}"))
+    } else {
+        None
+    }
+}
+
+/// Konwertuje fragment Markdown (pogrubienie, kursywa, podkreślenie, przekreślenie,
+/// kolor, kod, linki i zmienne `{{key}}`) na znaczniki Typst.
 fn markdown_inline(input: &str, ctx: &InlineContext<'_>) -> String {
     let mut out = String::new();
     let mut buf = String::new();
@@ -116,6 +132,11 @@ fn markdown_inline(input: &str, ctx: &InlineContext<'_>) -> String {
     };
     while i < bytes_len {
         let rest = &input[i..];
+        // Pusty fragment pogrubienia (np. "Ilość: **{{ile}}**" bez wartości) nie zostawia "****".
+        if rest.starts_with("****") {
+            i += 4;
+            continue;
+        }
         if rest.starts_with("{{") {
             if let Some(end) = rest[2..].find("}}") {
                 flush(&mut buf, &mut out);
@@ -123,6 +144,88 @@ fn markdown_inline(input: &str, ctx: &InlineContext<'_>) -> String {
                 out.push_str(&interpolate_variable(key, ctx));
                 i += 2 + end + 2;
                 continue;
+            }
+        }
+        // Kolor: {color:#rrggbb}tekst{/color}
+        if let Some(spec) = rest.strip_prefix("{color:") {
+            if let Some(close) = spec.find('}') {
+                if let Some(hex) = typst_hex_color(&spec[..close]) {
+                    let body_start = close + 1;
+                    if let Some(end) = spec[body_start..].find("{/color}") {
+                        let inner = &spec[body_start..body_start + end];
+                        flush(&mut buf, &mut out);
+                        out.push_str(&format!(
+                            "#text(fill: rgb(\"{hex}\"))[{}]",
+                            markdown_inline(inner, ctx)
+                        ));
+                        i += "{color:".len() + close + 1 + end + "{/color}".len();
+                        continue;
+                    }
+                }
+            }
+        }
+        // Przekreślenie: ~~tekst~~
+        if rest.starts_with("~~") {
+            if let Some(end) = rest[2..].find("~~") {
+                let inner = &rest[2..2 + end];
+                if !inner.is_empty() {
+                    flush(&mut buf, &mut out);
+                    out.push_str(&format!("#strike[{}]", markdown_inline(inner, ctx)));
+                    i += 2 + end + 2;
+                    continue;
+                }
+            }
+        }
+        // Podkreślenie: ++tekst++ albo <u>tekst</u>
+        if rest.starts_with("++") {
+            if let Some(end) = rest[2..].find("++") {
+                let inner = &rest[2..2 + end];
+                if !inner.is_empty() {
+                    flush(&mut buf, &mut out);
+                    out.push_str(&format!("#underline[{}]", markdown_inline(inner, ctx)));
+                    i += 2 + end + 2;
+                    continue;
+                }
+            }
+        }
+        if let Some(after_open) = rest.strip_prefix("<u>") {
+            if let Some(end) = after_open.find("</u>") {
+                let inner = &after_open[..end];
+                flush(&mut buf, &mut out);
+                out.push_str(&format!("#underline[{}]", markdown_inline(inner, ctx)));
+                i += 3 + end + 4;
+                continue;
+            }
+        }
+        // Kod inline: `kod`
+        if rest.starts_with('`') {
+            if let Some(end) = rest[1..].find('`') {
+                let inner = &rest[1..1 + end];
+                if !inner.is_empty() {
+                    flush(&mut buf, &mut out);
+                    out.push_str(&format!("#raw({})", typst_string(inner)));
+                    i += 1 + end + 1;
+                    continue;
+                }
+            }
+        }
+        // Link: [tekst](https://adres)
+        if rest.starts_with('[') {
+            if let Some(mid) = rest.find("](") {
+                if let Some(end) = rest[mid + 2..].find(')') {
+                    let label = &rest[1..mid];
+                    let url = &rest[mid + 2..mid + 2 + end];
+                    if !label.is_empty() && !url.trim().is_empty() {
+                        flush(&mut buf, &mut out);
+                        out.push_str(&format!(
+                            "#link({})[{}]",
+                            typst_string(url.trim()),
+                            markdown_inline(label, ctx)
+                        ));
+                        i += mid + 2 + end + 1;
+                        continue;
+                    }
+                }
             }
         }
         if rest.starts_with("**") {
@@ -159,7 +262,54 @@ fn markdown_inline(input: &str, ctx: &InlineContext<'_>) -> String {
     out
 }
 
-/// Konwertuje akapit Markdown (nagłówki, listy, pogrubienia, kursywa, zmienne) na Typst.
+/// Dzieli wiersz tabeli Markdown na komórki.
+fn split_table_row(line: &str) -> Vec<String> {
+    line.trim()
+        .trim_start_matches('|')
+        .trim_end_matches('|')
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+/// Czy wiersz to separator tabeli Markdown (|---|---|).
+fn is_table_separator(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('|') && !trimmed.contains('-') {
+        return false;
+    }
+    let cells = split_table_row(trimmed);
+    !cells.is_empty()
+        && cells.iter().all(|cell| {
+            let core = cell.trim().trim_matches(':');
+            !core.is_empty() && core.chars().all(|ch| ch == '-')
+        })
+}
+
+/// Konwertuje tabelę Markdown na tabelę Typst.
+fn table_to_typst(rows: &[Vec<String>], ctx: &InlineContext<'_>) -> String {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let mut cells = String::new();
+    for (row_index, row) in rows.iter().enumerate() {
+        let mut row_cells: Vec<String> = Vec::with_capacity(columns);
+        for column in 0..columns {
+            let content = row.get(column).map(String::as_str).unwrap_or("");
+            row_cells.push(format!("[{}]", markdown_inline(content, ctx)));
+        }
+        let joined = row_cells.join(", ");
+        if row_index == 0 {
+            cells.push_str(&format!("table.header({joined}), "));
+        } else {
+            cells.push_str(&joined);
+            cells.push_str(", ");
+        }
+    }
+    format!(
+        "#table(columns: {columns}, stroke: 0.5pt + luma(150), inset: 5pt, align: left, {cells})"
+    )
+}
+
+/// Konwertuje treść Markdown (nagłówki, listy, tabele, formatowanie, zmienne) na Typst.
 fn markdown_to_typst(text: &str, ctx: &InlineContext<'_>, base_font_pt: f64) -> String {
     let mut groups: Vec<String> = Vec::new();
     let mut list_items: Vec<String> = Vec::new();
@@ -190,36 +340,59 @@ fn markdown_to_typst(text: &str, ctx: &InlineContext<'_>, base_font_pt: f64) -> 
         )
     }
 
-    for raw in text.lines() {
-        let line = raw.trim_end();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut index = 0usize;
+    while index < lines.len() {
+        let line = lines[index].trim_end();
         let trimmed = line.trim_start();
         if trimmed.is_empty() {
             flush_list(&mut list_items, &mut groups);
             flush_text(&mut text_lines, &mut groups);
+            index += 1;
+            continue;
+        }
+        // Tabela: wiersz nagłówka + separator + wiersze danych.
+        if trimmed.starts_with('|')
+            && index + 1 < lines.len()
+            && is_table_separator(lines[index + 1])
+        {
+            flush_list(&mut list_items, &mut groups);
+            flush_text(&mut text_lines, &mut groups);
+            let mut rows: Vec<Vec<String>> = vec![split_table_row(trimmed)];
+            index += 2;
+            while index < lines.len() && lines[index].trim().starts_with('|') {
+                rows.push(split_table_row(lines[index].trim()));
+                index += 1;
+            }
+            groups.push(table_to_typst(&rows, ctx));
             continue;
         }
         if trimmed == "---" || trimmed == "***" || trimmed == "___" {
             flush_list(&mut list_items, &mut groups);
             flush_text(&mut text_lines, &mut groups);
             groups.push("#line(length: 100%, stroke: 0.5pt + luma(150))".to_string());
+            index += 1;
             continue;
         }
         if let Some(content) = trimmed.strip_prefix("### ") {
             flush_list(&mut list_items, &mut groups);
             flush_text(&mut text_lines, &mut groups);
             groups.push(heading(3, content.trim(), ctx, base_font_pt));
+            index += 1;
             continue;
         }
         if let Some(content) = trimmed.strip_prefix("## ") {
             flush_list(&mut list_items, &mut groups);
             flush_text(&mut text_lines, &mut groups);
             groups.push(heading(2, content.trim(), ctx, base_font_pt));
+            index += 1;
             continue;
         }
         if let Some(content) = trimmed.strip_prefix("# ") {
             flush_list(&mut list_items, &mut groups);
             flush_text(&mut text_lines, &mut groups);
             groups.push(heading(1, content.trim(), ctx, base_font_pt));
+            index += 1;
             continue;
         }
         if let Some(content) = trimmed
@@ -228,29 +401,40 @@ fn markdown_to_typst(text: &str, ctx: &InlineContext<'_>, base_font_pt: f64) -> 
         {
             flush_text(&mut text_lines, &mut groups);
             list_items.push(format!("- {}", markdown_inline(content.trim(), ctx)));
+            index += 1;
             continue;
+        }
+        // Lista numerowana: "1. tekst"
+        if let Some((number, content)) = trimmed.split_once(". ") {
+            if !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit()) {
+                flush_text(&mut text_lines, &mut groups);
+                list_items.push(format!("+ {}", markdown_inline(content.trim(), ctx)));
+                index += 1;
+                continue;
+            }
         }
         flush_list(&mut list_items, &mut groups);
         text_lines.push(markdown_inline(trimmed, ctx));
+        index += 1;
     }
     flush_list(&mut list_items, &mut groups);
     flush_text(&mut text_lines, &mut groups);
     groups.join("\n\n")
 }
 
-struct RenderContext<'a> {
-    columns_by_id: HashMap<&'a str, &'a Column>,
-    columns_by_key: HashMap<&'a str, &'a Column>,
+struct RenderContext<'a, 'b> {
+    columns_by_id: &'a HashMap<&'a str, &'a Column>,
+    columns_by_key: &'a HashMap<&'a str, &'a Column>,
     values: &'a Map<String, Value>,
     signatures: &'a HashMap<String, Vec<u8>>,
-    inputs: Dict,
-    input_counter: usize,
+    inputs: &'b mut Dict,
+    input_counter: &'b mut usize,
 }
 
-impl<'a> RenderContext<'a> {
+impl RenderContext<'_, '_> {
     fn register_image(&mut self, png: &[u8]) -> String {
         let key = format!("sig_{}", self.input_counter);
-        self.input_counter += 1;
+        *self.input_counter += 1;
         self.inputs
             .insert(key.clone().into(), Bytes::new(png.to_vec()).into_value());
         key
@@ -278,7 +462,7 @@ fn render_signature_visual(
     column: Option<&Column>,
     caption: &str,
     width_mm: f64,
-    ctx: &mut RenderContext<'_>,
+    ctx: &mut RenderContext<'_, '_>,
     signature_caption_size: f64,
 ) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -317,7 +501,7 @@ fn render_two_col_side(
     column: Option<&Column>,
     caption: &str,
     font_size_pt: f64,
-    ctx: &mut RenderContext<'_>,
+    ctx: &mut RenderContext<'_, '_>,
 ) -> String {
     let Some(col) = column else {
         return String::new();
@@ -344,6 +528,12 @@ fn render_two_col_side(
     parts.join("\n")
 }
 
+/// Jedna strona dokumentu: dane wiersza i jego podpisy.
+struct DocumentPage<'a> {
+    values: &'a Map<String, Value>,
+    signatures: &'a HashMap<String, Vec<u8>>,
+}
+
 /// Renderuje pojedynczy dokument PDF z szablonu i danych wiersza.
 ///
 /// `signatures`: mapa column_id -> bajty PNG podpisu.
@@ -353,14 +543,21 @@ pub fn render_pdf(
     values: &Map<String, Value>,
     signatures: &HashMap<String, Vec<u8>>,
 ) -> Result<Vec<u8>, String> {
-    let mut ctx = RenderContext {
-        columns_by_id: columns.iter().map(|c| (c.id.as_str(), c)).collect(),
-        columns_by_key: columns.iter().map(|c| (c.key.as_str(), c)).collect(),
-        values,
-        signatures,
-        inputs: Dict::new(),
-        input_counter: 0,
-    };
+    render_pdf_pages(template, columns, &[DocumentPage { values, signatures }])
+}
+
+/// Renderuje wielostronicowy PDF: jeden wiersz danych na stronę (z podziałem strony).
+fn render_pdf_pages(
+    template: &Template,
+    columns: &[Column],
+    pages: &[DocumentPage<'_>],
+) -> Result<Vec<u8>, String> {
+    let columns_by_id: HashMap<&str, &Column> =
+        columns.iter().map(|c| (c.id.as_str(), c)).collect();
+    let columns_by_key: HashMap<&str, &Column> =
+        columns.iter().map(|c| (c.key.as_str(), c)).collect();
+    let mut inputs = Dict::new();
+    let mut input_counter = 0usize;
 
     let paper = match template.page_size {
         PageSize::A4 => "a4",
@@ -370,132 +567,152 @@ pub fn render_pdf(
         "#import sys: inputs\n#set page(paper: \"{paper}\", margin: (x: 20mm, y: 18mm))\n#set text(font: \"Noto Sans\", size: 11pt, lang: \"pl\")\n#set par(leading: 0.65em, spacing: 0.85em)\n#set list(indent: 4mm, body-indent: 2mm)\n\n"
     );
 
-    for block in &template.blocks {
-        let rendered = match block {
-            Block::Markdown {
-                text,
-                align,
-                margin_top_mm,
-                margin_bottom_mm,
-                font_size_pt,
-                ..
-            } => {
-                let font = clamp_num(*font_size_pt, 6.0, 48.0, 11.0);
-                let inline_ctx = InlineContext {
-                    columns_by_key: &ctx.columns_by_key,
-                    values,
-                };
-                let body = markdown_to_typst(text, &inline_ctx, font);
-                let body = if body.trim().is_empty() {
-                    "[]".to_string()
-                } else {
-                    format!("#text(size: {})[\n{body}\n]", pt(font))
-                };
-                pad_wrap(
-                    clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                    clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                    &align_wrap(*align, &body),
-                )
-            }
-            Block::Variable {
-                column_id,
-                label,
-                align,
-                margin_top_mm,
-                margin_bottom_mm,
-                font_size_pt,
-                ..
-            } => {
-                let font = clamp_num(*font_size_pt, 6.0, 48.0, 11.0);
-                let value = column_id
-                    .as_deref()
-                    .and_then(|id| ctx.columns_by_id.get(id).copied())
-                    .map(|col| display_value(col, ctx.values))
-                    .unwrap_or_default();
-                let body = format!(
-                    "#text(size: {})[#{}{}]",
-                    pt(font),
-                    typst_string(label),
-                    typst_string(&value)
-                );
-                pad_wrap(
-                    clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                    clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                    &align_wrap(*align, &body),
-                )
-            }
-            Block::Signature {
-                column_id,
-                caption,
-                align,
-                margin_top_mm,
-                margin_bottom_mm,
-                width_mm,
-                ..
-            } => {
-                let column = column_id
-                    .as_deref()
-                    .and_then(|id| ctx.columns_by_id.get(id).copied());
-                let width = clamp_num(*width_mm, 15.0, 160.0, 70.0);
-                let visual = render_signature_visual(column, caption, width, &mut ctx, 9.0);
-                pad_wrap(
-                    clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                    clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                    &align_wrap(*align, &visual),
-                )
-            }
-            Block::Spacer { height_mm, .. } => {
-                format!("#v({})", mm(clamp_num(*height_mm, 0.0, 250.0, 10.0)))
-            }
-            Block::Separator {
-                margin_top_mm,
-                margin_bottom_mm,
-                ..
-            } => {
-                let line = "#line(length: 100%, stroke: 0.5pt + luma(150))";
-                pad_wrap(
-                    clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                    clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                    &align_wrap(Align::Left, line),
-                )
-            }
-            Block::Columns2 {
-                left_column_id,
-                right_column_id,
-                left_caption,
-                right_caption,
-                margin_top_mm,
-                margin_bottom_mm,
-                font_size_pt,
-                ..
-            } => {
-                let font = clamp_num(*font_size_pt, 6.0, 36.0, 11.0);
-                let left = render_two_col_side(
-                    left_column_id
-                        .as_deref()
-                        .and_then(|id| ctx.columns_by_id.get(id).copied()),
-                    left_caption,
-                    font,
-                    &mut ctx,
-                );
-                let right = render_two_col_side(
-                    right_column_id
-                        .as_deref()
-                        .and_then(|id| ctx.columns_by_id.get(id).copied()),
-                    right_caption,
-                    font,
-                    &mut ctx,
-                );
-                let body = format!("#grid(columns: (1fr, 1fr), column-gutter: 12mm,\n[\n{left}\n],\n[\n{right}\n]\n)");
-                pad_wrap(
-                    clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                    clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                    &body,
-                )
-            }
+    for (page_index, page) in pages.iter().enumerate() {
+        if page_index > 0 {
+            source.push_str("#pagebreak()\n");
+        }
+        let mut ctx = RenderContext {
+            columns_by_id: &columns_by_id,
+            columns_by_key: &columns_by_key,
+            values: page.values,
+            signatures: page.signatures,
+            inputs: &mut inputs,
+            input_counter: &mut input_counter,
         };
-        source.push_str(&rendered);
-        source.push_str("\n\n");
+        for block in &template.blocks {
+            let rendered = match block {
+                Block::Markdown {
+                    text,
+                    align,
+                    margin_top_mm,
+                    margin_bottom_mm,
+                    font_size_pt,
+                    color,
+                    line_height,
+                    ..
+                } => {
+                    let font = clamp_num(*font_size_pt, 6.0, 48.0, 11.0);
+                    let inline_ctx = InlineContext {
+                        columns_by_key: ctx.columns_by_key,
+                        values: ctx.values,
+                    };
+                    let body = markdown_to_typst(text, &inline_ctx, font);
+                    let body = if body.trim().is_empty() {
+                        "[]".to_string()
+                    } else {
+                        let mut args = format!("size: {}", pt(font));
+                        if let Some(hex) = color.as_deref().and_then(typst_hex_color) {
+                            args.push_str(&format!(", fill: rgb(\"{hex}\")"));
+                        }
+                        let leading = 0.65 * clamp_num(*line_height, 0.6, 2.5, 1.0);
+                        format!("#text({args})[\n#set par(leading: {leading:.2}em)\n{body}\n]")
+                    };
+                    pad_wrap(
+                        clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                        clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                        &align_wrap(*align, &body),
+                    )
+                }
+                Block::Variable {
+                    column_id,
+                    label,
+                    align,
+                    margin_top_mm,
+                    margin_bottom_mm,
+                    font_size_pt,
+                    ..
+                } => {
+                    let font = clamp_num(*font_size_pt, 6.0, 48.0, 11.0);
+                    let value = column_id
+                        .as_deref()
+                        .and_then(|id| ctx.columns_by_id.get(id).copied())
+                        .map(|col| display_value(col, ctx.values))
+                        .unwrap_or_default();
+                    let body = format!(
+                        "#text(size: {})[#{}{}]",
+                        pt(font),
+                        typst_string(label),
+                        typst_string(&value)
+                    );
+                    pad_wrap(
+                        clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                        clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                        &align_wrap(*align, &body),
+                    )
+                }
+                Block::Signature {
+                    column_id,
+                    caption,
+                    align,
+                    margin_top_mm,
+                    margin_bottom_mm,
+                    width_mm,
+                    ..
+                } => {
+                    let column = column_id
+                        .as_deref()
+                        .and_then(|id| ctx.columns_by_id.get(id).copied());
+                    let width = clamp_num(*width_mm, 15.0, 160.0, 70.0);
+                    let visual = render_signature_visual(column, caption, width, &mut ctx, 9.0);
+                    pad_wrap(
+                        clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                        clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                        &align_wrap(*align, &visual),
+                    )
+                }
+                Block::Spacer { height_mm, .. } => {
+                    format!("#v({})", mm(clamp_num(*height_mm, 0.0, 250.0, 10.0)))
+                }
+                Block::Separator {
+                    margin_top_mm,
+                    margin_bottom_mm,
+                    ..
+                } => {
+                    let line = "#line(length: 100%, stroke: 0.5pt + luma(150))";
+                    pad_wrap(
+                        clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                        clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                        &align_wrap(Align::Left, line),
+                    )
+                }
+                Block::Columns2 {
+                    left_column_id,
+                    right_column_id,
+                    left_caption,
+                    right_caption,
+                    margin_top_mm,
+                    margin_bottom_mm,
+                    font_size_pt,
+                    ..
+                } => {
+                    let font = clamp_num(*font_size_pt, 6.0, 36.0, 11.0);
+                    let left = render_two_col_side(
+                        left_column_id
+                            .as_deref()
+                            .and_then(|id| ctx.columns_by_id.get(id).copied()),
+                        left_caption,
+                        font,
+                        &mut ctx,
+                    );
+                    let right = render_two_col_side(
+                        right_column_id
+                            .as_deref()
+                            .and_then(|id| ctx.columns_by_id.get(id).copied()),
+                        right_caption,
+                        font,
+                        &mut ctx,
+                    );
+                    let body = format!("#grid(columns: (1fr, 1fr), column-gutter: 12mm,\n[\n{left}\n],\n[\n{right}\n]\n)");
+                    pad_wrap(
+                        clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                        clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                        &body,
+                    )
+                }
+            };
+            source.push_str(&rendered);
+            source.push_str("\n\n");
+        }
     }
 
     let engine = TypstEngine::builder()
@@ -503,7 +720,7 @@ pub fn render_pdf(
         .fonts([FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_BOLD_ITALIC])
         .build();
     let compiled = engine
-        .compile_with_input::<Dict, PagedDocument>(ctx.inputs)
+        .compile_with_input::<Dict, PagedDocument>(inputs)
         .output;
     let document = compiled.map_err(|err| format!("Nie udało się wygenerować PDF: {err}"))?;
     let pdf = typst_pdf::pdf(&document, &Default::default())
@@ -511,17 +728,48 @@ pub fn render_pdf(
     Ok(pdf)
 }
 
-/// Wczytuje dane z bazy i renderuje PDF dla wskazanego wiersza i szablonu.
-pub fn render_record_pdf(db: &Db, record_id: &str, template_id: &str) -> Result<Vec<u8>, String> {
+/// Wynik renderowania dokumentu: bajty PDF i liczba wierszy (stron).
+pub struct RenderedDocument {
+    pub pdf: Vec<u8>,
+    pub rows: usize,
+}
+
+/// Wczytuje dane z bazy i renderuje PDF: jeden wiersz (\`record_id\`) albo wszystkie wiersze.
+pub fn render_records_pdf(
+    db: &Db,
+    template_id: &str,
+    record_id: Option<&str>,
+) -> Result<RenderedDocument, String> {
     let template = db.get_template(template_id)?;
     let columns = db.list_columns()?;
-    let record = db.get_record(record_id)?;
-    let signatures = db
-        .signature_blobs(record_id)?
-        .into_iter()
-        .map(|(column_id, (png, _signed_at))| (column_id, png))
-        .collect::<HashMap<_, _>>();
-    render_pdf(&template, &columns, &record.values, &signatures)
+    let records = match record_id {
+        Some(id) => vec![db.get_record(id)?],
+        None => db.list_records()?,
+    };
+    if records.is_empty() {
+        return Err("Brak wierszy do wygenerowania dokumentu.".to_string());
+    }
+    let rows = records.len();
+    let mut data: Vec<(Map<String, Value>, HashMap<String, Vec<u8>>)> = Vec::with_capacity(rows);
+    for record in records {
+        let signatures = db
+            .signature_blobs(&record.id)?
+            .into_iter()
+            .map(|(column_id, (png, _signed_at))| (column_id, png))
+            .collect::<HashMap<_, _>>();
+        data.push((record.values, signatures));
+    }
+    let pages: Vec<DocumentPage<'_>> = data
+        .iter()
+        .map(|(values, signatures)| DocumentPage { values, signatures })
+        .collect();
+    let pdf = render_pdf_pages(&template, &columns, &pages)?;
+    Ok(RenderedDocument { pdf, rows })
+}
+
+/// Wczytuje dane z bazy i renderuje PDF dla wskazanego wiersza i szablonu.
+pub fn render_record_pdf(db: &Db, record_id: &str, template_id: &str) -> Result<Vec<u8>, String> {
+    Ok(render_records_pdf(db, template_id, Some(record_id))?.pdf)
 }
 
 #[cfg(test)]
@@ -570,6 +818,8 @@ mod tests {
                     margin_top_mm: 0.0,
                     margin_bottom_mm: 2.0,
                     font_size_pt: 15.0,
+                    color: None,
+                    line_height: 1.0,
                 },
                 Block::Spacer {
                     id: "s1".into(),
@@ -582,6 +832,8 @@ mod tests {
                     margin_top_mm: 0.0,
                     margin_bottom_mm: 0.0,
                     font_size_pt: 12.0,
+                    color: Some("#1d4ed8".into()),
+                    line_height: 1.25,
                 },
                 Block::Variable {
                     id: "v1".into(),
@@ -664,6 +916,8 @@ mod tests {
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 0.0,
                 font_size_pt: 11.0,
+                color: None,
+                line_height: 1.0,
             },
             Block::Signature {
                 id: "sig".into(),
@@ -706,5 +960,107 @@ mod tests {
         assert!(pdf.len() > 10_000);
         assert!(render_record_pdf(&db, "nieistnieje", &tpl.id).is_err());
         assert!(render_record_pdf(&db, &rec.id, "nieistnieje").is_err());
+    }
+
+    fn inline_ctx<'a>(
+        columns: &'a [Column],
+        values: &'a Map<String, Value>,
+    ) -> (HashMap<&'a str, &'a Column>, &'a Map<String, Value>) {
+        (
+            columns.iter().map(|c| (c.key.as_str(), c)).collect(),
+            values,
+        )
+    }
+
+    #[test]
+    fn inline_conversion_keeps_polish_characters_and_new_markup() {
+        let columns = default_columns();
+        let values = Map::new();
+        let (by_key, values) = inline_ctx(&columns, &values);
+        let ctx = InlineContext {
+            columns_by_key: &by_key,
+            values,
+        };
+        assert_eq!(markdown_inline("Żółć Gęślą Jaźń", &ctx), "Żółć Gęślą Jaźń");
+        assert_eq!(markdown_inline("**ĄĆĘŁŃÓŚŹŻ**", &ctx), "*ĄĆĘŁŃÓŚŹŻ*");
+        assert_eq!(markdown_inline("~~stare~~", &ctx), "#strike[stare]");
+        assert_eq!(markdown_inline("++nowe++", &ctx), "#underline[nowe]");
+        assert_eq!(markdown_inline("<u>tag</u>", &ctx), "#underline[tag]");
+        assert_eq!(
+            markdown_inline("{color:#f00}czerwony{/color}", &ctx),
+            "#text(fill: rgb(\"#ff0000\"))[czerwony]"
+        );
+        assert_eq!(
+            markdown_inline("[opis](https://example.com)", &ctx),
+            "#link(\"https://example.com\")[opis]"
+        );
+        assert_eq!(markdown_inline("`kod`", &ctx), "#raw(\"kod\")");
+    }
+
+    #[test]
+    fn markdown_table_becomes_typst_table() {
+        let columns = default_columns();
+        let values = Map::new();
+        let (by_key, values) = inline_ctx(&columns, &values);
+        let ctx = InlineContext {
+            columns_by_key: &by_key,
+            values,
+        };
+        let out = markdown_to_typst(
+            "| Imię | Ilość |\n| --- | --- |\n| Żółć | 2 |\n| Gęślą | 3 |",
+            &ctx,
+            11.0,
+        );
+        assert!(out.contains("#table(columns: 2"), "{out}");
+        assert!(out.contains("table.header([Imię], [Ilość])"), "{out}");
+        assert!(out.contains("[Żółć], [2],"), "{out}");
+        assert!(out.contains("[Gęślą], [3],"), "{out}");
+    }
+
+    #[test]
+    fn rich_markdown_block_renders_pdf() {
+        let mut template = sample_template();
+        template.blocks = vec![Block::Markdown {
+            id: "rich".into(),
+            text: "| Imię | Ilość |\n| --- | --- |\n| Żółć | 2 |\n\n++podkreślenie++ i ~~przekreślenie~~ i {color:#c0392b}czerwony{/color} oraz <u>tag</u> i `kod`\n\n1. pierwszy\n2. drugi".into(),
+            align: Align::Left,
+            margin_top_mm: 0.0,
+            margin_bottom_mm: 0.0,
+            font_size_pt: 11.0,
+            color: Some("#111827".into()),
+            line_height: 1.25,
+        }];
+        let pdf = render_pdf(
+            &template,
+            &default_columns(),
+            &sample_values(),
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(pdf.len() > 3_000);
+    }
+
+    #[test]
+    fn multi_record_document_has_one_page_per_row() {
+        let db = Db::open_in_memory().unwrap();
+        let r1 = db.create_record(None, true).unwrap();
+        let _r2 = db.create_record(None, true).unwrap();
+        let mut vals = Map::new();
+        vals.insert("imie".into(), json!("Łucja"));
+        vals.insert("nazwisko".into(), json!("Żółć"));
+        db.update_record(&r1.id, vals).unwrap();
+        let tpl = db.list_templates().unwrap().into_iter().next().unwrap();
+        let single = render_records_pdf(&db, &tpl.id, Some(&r1.id)).unwrap();
+        let all = render_records_pdf(&db, &tpl.id, None).unwrap();
+        assert_eq!(single.rows, 1);
+        assert_eq!(all.rows, 2);
+        assert!(all.pdf.starts_with(b"%PDF-"));
+        assert!(
+            all.pdf.len() > single.pdf.len(),
+            "dokument z 2 wierszy powinien być większy (2 strony): {} vs {}",
+            all.pdf.len(),
+            single.pdf.len()
+        );
     }
 }

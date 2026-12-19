@@ -17,17 +17,33 @@ import type {
 export const api = {
 	// Kolumny
 	getColumns: () => invoke<Column[]>("get_columns"),
-	addColumn: (label: string, colType: ColumnType, required: boolean) =>
-		invoke<Column>("add_column", { label, colType, required }),
+	addColumn: (
+		label: string,
+		colType: ColumnType,
+		required: boolean,
+		formula?: string | null,
+	) =>
+		invoke<Column>("add_column", {
+			label,
+			colType,
+			required,
+			formula: formula ?? null,
+		}),
 	updateColumn: (
 		id: string,
-		patch: { label?: string; colType?: ColumnType; required?: boolean },
+		patch: {
+			label?: string;
+			colType?: ColumnType;
+			required?: boolean;
+			formula?: string;
+		},
 	) =>
 		invoke<Column>("update_column", {
 			id,
 			label: patch.label ?? null,
 			colType: patch.colType ?? null,
 			required: patch.required ?? null,
+			formula: patch.formula ?? null,
 		}),
 	deleteColumn: (id: string) => invoke<void>("delete_column", { id }),
 	reorderColumns: (ids: string[]) =>
@@ -68,6 +84,6 @@ export const api = {
 		invoke<ImportPreview>("import_preview", { path }),
 	importApply: (path: string, mappings: ColumnMapping[]) =>
 		invoke<ImportSummary>("import_apply", { path, mappings }),
-	generatePdf: (recordId: string, templateId: string, path: string) =>
+	generatePdf: (recordId: string | null, templateId: string, path: string) =>
 		invoke<ExportSummary>("generate_pdf", { recordId, templateId, path }),
 };

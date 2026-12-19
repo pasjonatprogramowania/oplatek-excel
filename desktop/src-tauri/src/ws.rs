@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
-use axum::response::Response;
+use axum::extract::{ConnectInfo, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use base64::Engine;
@@ -117,7 +118,11 @@ impl Hub {
     pub fn new() -> Self {
         let (events, _) = broadcast::channel(128);
         Self {
-            inner: Arc::new(Mutex::new(HubInner { active: None, pending: None, next_conn_id: 1 })),
+            inner: Arc::new(Mutex::new(HubInner {
+                active: None,
+                pending: None,
+                next_conn_id: 1,
+            })),
             events,
         }
     }
@@ -127,7 +132,9 @@ impl Hub {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HubInner> {
-        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn emit(&self, event: HubEvent) {
@@ -172,7 +179,13 @@ impl Hub {
     }
 
     /// Rejestruje nowe uwierzytelnione połączenie (zastępuje poprzednie i czyści nieaktualne żądanie).
-    pub fn register(&self, conn_id: u64, tx: mpsc::UnboundedSender<DesktopToTablet>, device_name: String, platform: String) {
+    pub fn register(
+        &self,
+        conn_id: u64,
+        tx: mpsc::UnboundedSender<DesktopToTablet>,
+        device_name: String,
+        platform: String,
+    ) {
         {
             let mut inner = self.lock();
             let now = now_iso();
@@ -227,7 +240,12 @@ impl Hub {
     }
 
     /// Wysyła SIGNATURE_REQUEST do połączonego tabletu i zapamiętuje oczekujące żądanie.
-    pub fn request_signature(&self, ctx: &ServerContext, record_id: &str, column_id: &str) -> Result<PendingRequestInfo, String> {
+    pub fn request_signature(
+        &self,
+        ctx: &ServerContext,
+        record_id: &str,
+        column_id: &str,
+    ) -> Result<PendingRequestInfo, String> {
         let columns = ctx.db.list_columns()?;
         let Some(column) = columns.iter().find(|c| c.id == column_id) else {
             return Err("Nie znaleziono wybranej kolumny.".into());
@@ -260,8 +278,15 @@ impl Hub {
             if inner.pending.is_some() {
                 return Err("Trwa już oczekiwanie na podpis. Poczekaj na tablet lub anuluj bieżące żądanie.".into());
             }
-            if active.tx.send(DesktopToTablet::signature_request(payload)).is_err() {
-                return Err("Nie udało się wysłać żądania do tabletu (połączenie zostało przerwane).".into());
+            if active
+                .tx
+                .send(DesktopToTablet::signature_request(payload))
+                .is_err()
+            {
+                return Err(
+                    "Nie udało się wysłać żądania do tabletu (połączenie zostało przerwane)."
+                        .into(),
+                );
             }
             inner.pending = Some(info.clone());
             Self::status_locked(&inner)
@@ -284,7 +309,9 @@ impl Hub {
             }
             let pending = inner.pending.take().expect("sprawdzone wyżej");
             if let Some(active) = inner.active.as_ref() {
-                let _ = active.tx.send(DesktopToTablet::signature_cancel(pending.request_id.clone()));
+                let _ = active.tx.send(DesktopToTablet::signature_cancel(
+                    pending.request_id.clone(),
+                ));
             }
             pending
         };
@@ -298,7 +325,10 @@ impl Hub {
         let removed = {
             let mut inner = self.lock();
             let active_matches = inner.active.as_ref().is_some_and(|a| a.conn_id == conn_id);
-            let pending_matches = inner.pending.as_ref().is_some_and(|p| p.request_id == request_id);
+            let pending_matches = inner
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.request_id == request_id);
             if active_matches && pending_matches {
                 inner.pending = None;
                 true
@@ -315,7 +345,11 @@ impl Hub {
     fn complete_pending(&self, request_id: &str) -> Option<PendingRequestInfo> {
         let removed = {
             let mut inner = self.lock();
-            if inner.pending.as_ref().is_some_and(|p| p.request_id == request_id) {
+            if inner
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.request_id == request_id)
+            {
                 inner.pending.take()
             } else {
                 None
@@ -338,7 +372,11 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
     }
 }
 
-fn build_signature_context(record: &Record, columns: &[Column], signature_column: &Column) -> (String, String) {
+fn build_signature_context(
+    record: &Record,
+    columns: &[Column],
+    signature_column: &Column,
+) -> (String, String) {
     let mut name_parts: Vec<String> = Vec::new();
     let mut details: Vec<String> = Vec::new();
     for col in columns {
@@ -365,7 +403,11 @@ fn build_signature_context(record: &Record, columns: &[Column], signature_column
 }
 
 /// Zapisuje podpis z SIGNATURE_SUBMITTED i zwraca potwierdzenie SIGNATURE_ACK.
-fn process_signature_submitted(ctx: &ServerContext, conn_id: u64, payload: SignatureSubmittedPayload) -> SignatureAckPayload {
+fn process_signature_submitted(
+    ctx: &ServerContext,
+    conn_id: u64,
+    payload: SignatureSubmittedPayload,
+) -> SignatureAckPayload {
     let request_id = payload.request_id.clone();
     let pending = {
         let inner = ctx.hub.lock();
@@ -376,29 +418,52 @@ fn process_signature_submitted(ctx: &ServerContext, conn_id: u64, payload: Signa
         }
     };
     let Some(pending) = pending else {
-        return SignatureAckPayload::error(request_id, "Brak oczekującego żądania podpisu o podanym request_id.");
+        return SignatureAckPayload::error(
+            request_id,
+            "Brak oczekującego żądania podpisu o podanym request_id.",
+        );
     };
 
     let signed_at = match chrono::DateTime::parse_from_rfc3339(&payload.signed_at) {
-        Ok(dt) => dt.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Secs, true),
+        Ok(dt) => dt
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(SecondsFormat::Secs, true),
         Err(_) => {
-            return SignatureAckPayload::error(request_id, "Nieprawidłowy format czasu signed_at (wymagany RFC 3339).");
+            return SignatureAckPayload::error(
+                request_id,
+                "Nieprawidłowy format czasu signed_at (wymagany RFC 3339).",
+            );
         }
     };
     if payload.width == 0 || payload.height == 0 || payload.width > 4096 || payload.height > 4096 {
-        return SignatureAckPayload::error(request_id, "Nieprawidłowy obraz PNG: nieprawidłowe wymiary obrazu.");
+        return SignatureAckPayload::error(
+            request_id,
+            "Nieprawidłowy obraz PNG: nieprawidłowe wymiary obrazu.",
+        );
     }
-    let bytes = match base64::engine::general_purpose::STANDARD.decode(payload.image_png_base64.trim()) {
-        Ok(bytes) => bytes,
-        Err(_) => return SignatureAckPayload::error(request_id, "Nieprawidłowy obraz PNG: nieprawidłowe kodowanie Base64."),
-    };
+    let bytes =
+        match base64::engine::general_purpose::STANDARD.decode(payload.image_png_base64.trim()) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                return SignatureAckPayload::error(
+                    request_id,
+                    "Nieprawidłowy obraz PNG: nieprawidłowe kodowanie Base64.",
+                )
+            }
+        };
     if bytes.len() > MAX_PNG_BYTES {
-        return SignatureAckPayload::error(request_id, "Nieprawidłowy obraz PNG: obraz przekracza limit rozmiaru.");
+        return SignatureAckPayload::error(
+            request_id,
+            "Nieprawidłowy obraz PNG: obraz przekracza limit rozmiaru.",
+        );
     }
     if let Err(err) = validate_png(&bytes, payload.width, payload.height) {
         return SignatureAckPayload::error(request_id, err);
     }
-    if let Err(err) = ctx.db.save_signature(&pending.record_id, &pending.column_id, &bytes, &signed_at) {
+    if let Err(err) =
+        ctx.db
+            .save_signature(&pending.record_id, &pending.column_id, &bytes, &signed_at)
+    {
         return SignatureAckPayload::error(request_id, format!("Nie można zapisać podpisu: {err}"));
     }
     ctx.hub.complete_pending(&pending.request_id);
@@ -447,10 +512,31 @@ pub fn bind_lan_listener() -> Result<std::net::TcpListener, String> {
     ))
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(ctx): State<ServerContext>) -> Response {
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    State(ctx): State<ServerContext>,
+) -> Response {
+    // Tablety to natywni klienci: przeglądarka (nagłówek Origin) nie ma tu czego szukać,
+    // a to blokuje nadużycie skradzionego tokenu przez stronę WWW w sieci lokalnej.
+    if headers.contains_key("origin") {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    if !is_allowed_peer(peer.ip()) {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
     ws.max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
         .on_upgrade(move |socket| handle_socket(socket, ctx))
+}
+
+/// Czy adres zdalny należy do zaufanej sieci lokalnej (loopback / prywatne / link-local).
+pub fn is_allowed_peer(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback(),
+    }
 }
 
 async fn handle_socket(socket: WebSocket, ctx: ServerContext) {
@@ -470,28 +556,39 @@ async fn handle_socket(socket: WebSocket, ctx: ServerContext) {
     });
 
     // --- Autoryzacja (limit czasu) ---
-    let auth_result: Result<AuthPayload, (bool, String)> = tokio::time::timeout(ctx.config.auth_timeout, async {
-        loop {
-            match stream.next().await {
-                Some(Ok(Message::Text(text))) => {
-                    if text.len() > MAX_FRAME_BYTES {
-                        return Err((false, "Ramka przekracza limit 2 MiB.".to_string()));
+    let auth_result: Result<AuthPayload, (bool, String)> =
+        tokio::time::timeout(ctx.config.auth_timeout, async {
+            loop {
+                match stream.next().await {
+                    Some(Ok(Message::Text(text))) => {
+                        if text.len() > MAX_FRAME_BYTES {
+                            return Err((false, "Ramka przekracza limit 2 MiB.".to_string()));
+                        }
+                        return match serde_json::from_str::<TabletToDesktop>(&text) {
+                            Ok(TabletToDesktop::Auth(payload)) => Ok(payload),
+                            Ok(_) => Err((
+                                false,
+                                "Przed autoryzacją dozwolona jest wyłącznie wiadomość AUTH."
+                                    .to_string(),
+                            )),
+                            Err(err) => Err((false, format!("Nieprawidłowa wiadomość: {err}"))),
+                        };
                     }
-                    return match serde_json::from_str::<TabletToDesktop>(&text) {
-                        Ok(TabletToDesktop::Auth(payload)) => Ok(payload),
-                        Ok(_) => Err((false, "Przed autoryzacją dozwolona jest wyłącznie wiadomość AUTH.".to_string())),
-                        Err(err) => Err((false, format!("Nieprawidłowa wiadomość: {err}"))),
-                    };
+                    Some(Ok(Message::Close(_))) | None => {
+                        return Err((false, "Połączenie zamknięte przed autoryzacją.".to_string()))
+                    }
+                    Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
+                    Some(Ok(Message::Binary(_))) => {
+                        return Err((false, "Wiadomości binarne nie są obsługiwane.".to_string()))
+                    }
+                    Some(Err(_)) => {
+                        return Err((false, "Błąd połączenia przed autoryzacją.".to_string()))
+                    }
                 }
-                Some(Ok(Message::Close(_))) | None => return Err((false, "Połączenie zamknięte przed autoryzacją.".to_string())),
-                Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
-                Some(Ok(Message::Binary(_))) => return Err((false, "Wiadomości binarne nie są obsługiwane.".to_string())),
-                Some(Err(_)) => return Err((false, "Błąd połączenia przed autoryzacją.".to_string())),
             }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| Err((false, "Przekroczono czas oczekiwania na AUTH.".to_string())));
+        })
+        .await
+        .unwrap_or_else(|_| Err((false, "Przekroczono czas oczekiwania na AUTH.".to_string())));
 
     let payload = match auth_result {
         Ok(payload) => payload,
@@ -504,14 +601,22 @@ async fn handle_socket(socket: WebSocket, ctx: ServerContext) {
     };
 
     if !crate::protocol::tokens_match(&payload.token, &ctx.token) {
-        let _ = tx_out.send(DesktopToTablet::auth_error("invalid_token", "Nieprawidłowy token parowania."));
+        let _ = tx_out.send(DesktopToTablet::auth_error(
+            "invalid_token",
+            "Nieprawidłowy token parowania.",
+        ));
+        // Spowolnienie prób zgadywania tokenu.
+        tokio::time::sleep(std::time::Duration::from_millis(750)).await;
         drop(tx_out);
         let _ = writer.await;
         return;
     }
     let device_name: String = payload.device_name.trim().chars().take(80).collect();
     if device_name.is_empty() {
-        let _ = tx_out.send(DesktopToTablet::auth_error("malformed_message", "Nazwa urządzenia nie może być pusta."));
+        let _ = tx_out.send(DesktopToTablet::auth_error(
+            "malformed_message",
+            "Nazwa urządzenia nie może być pusta.",
+        ));
         drop(tx_out);
         let _ = writer.await;
         return;
@@ -519,7 +624,12 @@ async fn handle_socket(socket: WebSocket, ctx: ServerContext) {
 
     let conn_id = ctx.hub.next_conn_id();
     let _ = tx_out.send(DesktopToTablet::auth_ok(ctx.host_name.clone()));
-    ctx.hub.register(conn_id, tx_out.clone(), device_name, payload.platform.as_str().to_string());
+    ctx.hub.register(
+        conn_id,
+        tx_out.clone(),
+        device_name,
+        payload.platform.as_str().to_string(),
+    );
 
     // --- Pętla uwierzytelnionego połączenia ---
     let mut ping_interval = tokio::time::interval(ctx.config.ping_interval);
@@ -624,7 +734,13 @@ mod tests {
 
     fn test_ctx(db: Db, config: HubConfig) -> ServerContext {
         let token = db.session_token().unwrap();
-        ServerContext { db, hub: Hub::new(), host_name: "BIURO-PC".into(), token, config }
+        ServerContext {
+            db,
+            hub: Hub::new(),
+            host_name: "BIURO-PC".into(),
+            token,
+            config,
+        }
     }
 
     async fn spawn_server(ctx: ServerContext) -> String {
@@ -632,7 +748,11 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let app = router(ctx);
         tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await;
         });
         format!("ws://127.0.0.1:{port}/ws")
     }
@@ -645,17 +765,22 @@ mod tests {
     async fn recv_msg(ws: &mut TestWs) -> DesktopToTablet {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let next = tokio::time::timeout_at(deadline, ws.next()).await.expect("timeout oczekiwania na wiadomość");
+            let next = tokio::time::timeout_at(deadline, ws.next())
+                .await
+                .expect("timeout oczekiwania na wiadomość");
             match next {
                 Some(Ok(TMsg::Text(text))) => {
-                    let parsed: DesktopToTablet = serde_json::from_str(text.as_str()).expect("poprawny JSON od desktopu");
+                    let parsed: DesktopToTablet =
+                        serde_json::from_str(text.as_str()).expect("poprawny JSON od desktopu");
                     if matches!(parsed, DesktopToTablet::Ping) {
                         send_json(ws, &json!({"type": "PONG"})).await;
                         continue;
                     }
                     return parsed;
                 }
-                Some(Ok(TMsg::Close(_))) | None => panic!("połączenie zamknięte przed oczekiwaną wiadomością"),
+                Some(Ok(TMsg::Close(_))) | None => {
+                    panic!("połączenie zamknięte przed oczekiwaną wiadomością")
+                }
                 Some(Ok(_)) => continue,
                 Some(Err(err)) => panic!("błąd WebSocket: {err}"),
             }
@@ -687,7 +812,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(15));
         }
-        panic!("warunek statusu nie został spełniony: {:?}", ctx.hub.status());
+        panic!(
+            "warunek statusu nie został spełniony: {:?}",
+            ctx.hub.status()
+        );
     }
 
     #[test]
@@ -695,9 +823,19 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let ctx = test_ctx(db, HubConfig::default());
         let rec = ctx.db.create_record(None, false).unwrap();
-        let err = ctx.hub.request_signature(&ctx, &rec.id, "podpis").unwrap_err();
-        assert!(err.contains("Tablet nie jest połączony"), "nieoczekiwany błąd: {err}");
-        assert!(ctx.hub.request_signature(&ctx, &rec.id, "imie").unwrap_err().contains("kolumną podpisu"));
+        let err = ctx
+            .hub
+            .request_signature(&ctx, &rec.id, "podpis")
+            .unwrap_err();
+        assert!(
+            err.contains("Tablet nie jest połączony"),
+            "nieoczekiwany błąd: {err}"
+        );
+        assert!(ctx
+            .hub
+            .request_signature(&ctx, &rec.id, "imie")
+            .unwrap_err()
+            .contains("kolumną podpisu"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -754,7 +892,9 @@ mod tests {
         let url = spawn_server(ctx.clone()).await;
         let mut events = ctx.hub.subscribe();
         let mut ws = connect_and_auth(&url, &ctx.token).await;
-        wait_status(&ctx, |s| s.connected && s.device_name.as_deref() == Some("Tablet recepcji"));
+        wait_status(&ctx, |s| {
+            s.connected && s.device_name.as_deref() == Some("Tablet recepcji")
+        });
 
         let info = ctx.hub.request_signature(&ctx, &rec.id, "podpis").unwrap();
         assert_eq!(info.title, "Podpis dla: Jan Kowalski");
@@ -770,7 +910,11 @@ mod tests {
             other => panic!("oczekiwano SIGNATURE_REQUEST, otrzymano {other:?}"),
         }
         // Drugie równoległe żądanie jest odrzucane.
-        assert!(ctx.hub.request_signature(&ctx, &rec.id, "podpis").unwrap_err().contains("Trwa już oczekiwanie"));
+        assert!(ctx
+            .hub
+            .request_signature(&ctx, &rec.id, "podpis")
+            .unwrap_err()
+            .contains("Trwa już oczekiwanie"));
         assert!(ctx.hub.status().pending_request.is_some());
 
         let png = test_png(64, 24);
@@ -799,13 +943,21 @@ mod tests {
         let loaded = ctx.db.get_record(&rec.id).unwrap();
         let sig = loaded.signatures.get("podpis").expect("podpis zapisany");
         assert_eq!(sig.signed_at, "2026-12-19T13:30:00Z");
-        assert_eq!(ctx.db.signature_blob(&rec.id, "podpis").unwrap().unwrap(), png);
+        assert_eq!(
+            ctx.db.signature_blob(&rec.id, "podpis").unwrap().unwrap(),
+            png
+        );
         assert!(ctx.hub.status().pending_request.is_none());
         // Zdarzenie SignatureSaved trafiło do subskrybentów (mostek do UI).
         let saved_event = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 match events.recv().await {
-                    Ok(HubEvent::SignatureSaved { request_id, record_id, column_id, .. }) => {
+                    Ok(HubEvent::SignatureSaved {
+                        request_id,
+                        record_id,
+                        column_id,
+                        ..
+                    }) => {
                         assert_eq!(request_id, info.request_id);
                         assert_eq!(record_id, rec.id);
                         assert_eq!(column_id, "podpis");
@@ -849,7 +1001,10 @@ mod tests {
             }
             other => panic!("oczekiwano SIGNATURE_ACK, otrzymano {other:?}"),
         }
-        assert!(ctx.hub.status().pending_request.is_some(), "żądanie powinno pozostać aktywne");
+        assert!(
+            ctx.hub.status().pending_request.is_some(),
+            "żądanie powinno pozostać aktywne"
+        );
 
         // Niezgodne wymiary.
         let png = test_png(32, 16);
@@ -880,7 +1035,9 @@ mod tests {
         )
         .await;
         match recv_msg(&mut ws).await {
-            DesktopToTablet::SignatureAck { payload } => assert_eq!(payload.status, AckStatus::Error),
+            DesktopToTablet::SignatureAck { payload } => {
+                assert_eq!(payload.status, AckStatus::Error)
+            }
             other => panic!("oczekiwano SIGNATURE_ACK, otrzymano {other:?}"),
         }
         assert!(ctx.db.get_record(&rec.id).unwrap().signatures.is_empty());
@@ -899,7 +1056,38 @@ mod tests {
             DesktopToTablet::SignatureAck { payload } => assert_eq!(payload.status, AckStatus::Ok),
             other => panic!("oczekiwano SIGNATURE_ACK, otrzymano {other:?}"),
         }
-        assert!(ctx.db.get_record(&rec.id).unwrap().signatures.contains_key("podpis"));
+        assert!(ctx
+            .db
+            .get_record(&rec.id)
+            .unwrap()
+            .signatures
+            .contains_key("podpis"));
+    }
+
+    #[test]
+    fn allowed_peers_are_private_or_loopback() {
+        assert!(is_allowed_peer("127.0.0.1".parse().unwrap()));
+        assert!(is_allowed_peer("192.168.1.5".parse().unwrap()));
+        assert!(is_allowed_peer("10.0.0.2".parse().unwrap()));
+        assert!(is_allowed_peer("::1".parse().unwrap()));
+        assert!(!is_allowed_peer("8.8.8.8".parse().unwrap()));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn origin_header_is_rejected() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let db = Db::open_in_memory().unwrap();
+        let ctx = test_ctx(db, HubConfig::default());
+        let url = spawn_server(ctx).await;
+        let mut request = url.into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("origin", "http://evil.local".parse().unwrap());
+        let result = connect_async(request).await;
+        assert!(
+            result.is_err(),
+            "połączenie z nagłówkiem Origin powinno zostać odrzucone"
+        );
     }
 
     #[test]
@@ -910,7 +1098,10 @@ mod tests {
         };
         let listener = bind_lan_listener().expect("powinien znaleźć wolny port");
         let port = listener.local_addr().unwrap().port();
-        assert_ne!(port, DEFAULT_PORT_START, "port zajęty na loopbacku musi zostać pominięty");
+        assert_ne!(
+            port, DEFAULT_PORT_START,
+            "port zajęty na loopbacku musi zostać pominięty"
+        );
         assert!((DEFAULT_PORT_START..=DEFAULT_PORT_END).contains(&port));
         drop(blocker);
         drop(listener);
@@ -928,7 +1119,11 @@ mod tests {
         // 1) Anulowanie przez tablet.
         let info = ctx.hub.request_signature(&ctx, &rec.id, "podpis").unwrap();
         let _ = recv_msg(&mut ws).await;
-        send_json(&mut ws, &json!({"type": "SIGNATURE_CANCELLED", "request_id": info.request_id})).await;
+        send_json(
+            &mut ws,
+            &json!({"type": "SIGNATURE_CANCELLED", "request_id": info.request_id}),
+        )
+        .await;
         wait_status(&ctx, |s| s.pending_request.is_none());
         assert!(ctx.hub.status().connected);
 
@@ -937,7 +1132,9 @@ mod tests {
         let _ = recv_msg(&mut ws).await;
         assert!(ctx.hub.cancel_pending(Some(&info.request_id)).unwrap());
         match recv_msg(&mut ws).await {
-            DesktopToTablet::SignatureCancelByHost { payload } => assert_eq!(payload.request_id, info.request_id),
+            DesktopToTablet::SignatureCancelByHost { payload } => {
+                assert_eq!(payload.request_id, info.request_id)
+            }
             other => panic!("oczekiwano SIGNATURE_CANCEL_BY_HOST, otrzymano {other:?}"),
         }
         assert!(ctx.hub.status().pending_request.is_none());
@@ -968,9 +1165,14 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         let mut got_pong = false;
         while !got_pong {
-            match tokio::time::timeout_at(deadline, ws.next()).await.expect("timeout na PONG") {
+            match tokio::time::timeout_at(deadline, ws.next())
+                .await
+                .expect("timeout na PONG")
+            {
                 Some(Ok(TMsg::Text(text))) => {
-                    if let Ok(DesktopToTablet::Pong) = serde_json::from_str::<DesktopToTablet>(text.as_str()) {
+                    if let Ok(DesktopToTablet::Pong) =
+                        serde_json::from_str::<DesktopToTablet>(text.as_str())
+                    {
                         got_pong = true;
                     }
                 }
@@ -1018,7 +1220,10 @@ mod tests {
 
     #[test]
     fn platform_serialization_matches_schema() {
-        assert_eq!(serde_json::to_string(&Platform::Android).unwrap(), "\"android\"");
+        assert_eq!(
+            serde_json::to_string(&Platform::Android).unwrap(),
+            "\"android\""
+        );
         assert_eq!(serde_json::to_string(&Platform::Ios).unwrap(), "\"ios\"");
         let parsed: TabletToDesktop = serde_json::from_value(json!({"type":"PING"})).unwrap();
         assert_eq!(parsed, TabletToDesktop::Ping);

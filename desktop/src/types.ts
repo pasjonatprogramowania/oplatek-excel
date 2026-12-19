@@ -1,7 +1,7 @@
 // Typy współdzielone z backendem Rust (serde rename_all = "camelCase").
 
 export type ColumnType =
-	"text" | "number" | "date" | "datetime" | "boolean" | "signature";
+	"text" | "number" | "date" | "datetime" | "boolean" | "signature" | "formula";
 
 export interface Column {
 	id: string;
@@ -10,6 +10,7 @@ export interface Column {
 	colType: ColumnType;
 	position: number;
 	required: boolean;
+	formula: string | null;
 }
 
 export interface SignatureInfo {
@@ -42,6 +43,8 @@ export interface MarkdownBlock extends BlockBase {
 	marginTopMm: number;
 	marginBottomMm: number;
 	fontSizePt: number;
+	color: string | null;
+	lineHeight: number;
 }
 
 export interface VariableBlock extends BlockBase {

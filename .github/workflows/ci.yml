@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust (backend + testy)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - name: Placeholder frontendu (Tauri wymaga katalogu dist)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ../../dist | Out-Null
+          Set-Content ../../dist/index.html '<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Katalog oplatek</title></head><body></body></html>'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - run: cargo fmt --check
+      - run: cargo test
+  frontend:
+    name: Frontend (typy + build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm run build
+  tablet:
+    name: Tablet (analiza + testy + pokrycie)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tablet
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test --coverage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tablet-coverage
+          path: tablet/coverage/lcov.info
+          if-no-files-found: warn

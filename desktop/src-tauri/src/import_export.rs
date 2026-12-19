@@ -268,7 +268,7 @@ fn coerce_value(col: &Column, raw: &str) -> Option<Value> {
         return None;
     }
     match col.col_type {
-        ColumnType::Signature => None,
+        ColumnType::Signature | ColumnType::Formula => None,
         ColumnType::Number => Some(
             parse_number(raw_trimmed)
                 .and_then(number_value)
@@ -300,7 +300,7 @@ pub fn import_apply(
                 targets.push((index, col));
             }
             ImportTarget::New { label, col_type } => {
-                let col = db.add_column(&label, col_type, false)?;
+                let col = db.add_column(&label, col_type, false, None)?;
                 created_columns += 1;
                 targets.push((index, col));
             }

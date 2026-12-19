@@ -120,13 +120,27 @@ export function CellEditor({
 		}
 	}
 
+	if (column.colType === "formula") {
+		const value = asText(record.values[column.id]);
+		return (
+			<div
+				className="rounded bg-slate-50 px-2 py-1.5 text-sm text-slate-700"
+				title={
+					column.formula ? `Formuła: ${column.formula}` : "Kolumna formuły"
+				}
+			>
+				{value || <span className="text-slate-300">…</span>}
+			</div>
+		);
+	}
+
 	if (column.colType === "signature") {
 		return (
 			<div className="flex min-h-[40px] items-center gap-2">
 				{signature ? (
 					<>
 						<button
-							className="group relative h-9 w-20 shrink-0 overflow-hidden rounded border border-slate-200 bg-white"
+							className="group relative h-9 w-20 shrink-0 overflow-hidden rounded border border-slate-200 bg-white signature-preview"
 							onClick={() => setPreview(true)}
 							title="Pokaż podpis"
 						>
@@ -191,7 +205,7 @@ export function CellEditor({
 							<img
 								src={signature.dataUrl}
 								alt="Podpis"
-								className="max-h-[60vh] w-full rounded border border-slate-200 bg-white object-contain"
+								className="max-h-[60vh] w-full rounded border border-slate-200 bg-white object-contain signature-preview"
 							/>
 							<p className="text-sm text-slate-500">
 								Podpisano: {signature.signedAt}

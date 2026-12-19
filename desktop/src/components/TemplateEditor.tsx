@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	DndContext,
 	PointerSensor,
@@ -29,6 +29,10 @@ import {
 	Variable as VariableIcon,
 } from "lucide-react";
 import { api } from "../api";
+import {
+	RichMarkdownEditor,
+	type MarkdownEditorApi,
+} from "./RichMarkdownEditor";
 import type {
 	Align,
 	Block,
@@ -71,6 +75,8 @@ function newBlock(kind: BlockKind, columnId: string | null = null): Block {
 				marginTopMm: 0,
 				marginBottomMm: 0,
 				fontSizePt: 11,
+				color: null,
+				lineHeight: 1,
 			};
 		case "variable":
 			return {
@@ -137,8 +143,17 @@ function interpolate(
 		if (!column) return match;
 		if (column.colType === "signature")
 			return record?.signatures[column.id] ? "[podpis]" : "";
-		return displayValue(column, record);
+		return displayValue(column, record) || "…";
 	});
+}
+
+/** Zamienia własną składnię koloru i podkreślenia na HTML zrozumiały dla marked/DOMPurify. */
+function preprocessMarkdown(text: string): string {
+	return text
+		.replace(/\{color:(#[0-9a-fA-F]{3,6})\}/g, '<span data-color="$1">')
+		.replace(/\{\/color\}/g, "</span>")
+		.replace(/\+\+([^+\n]+)\+\+/g, "<u>$1</u>")
+		.replace(/\*\*\s*\*\*/g, "");
 }
 
 function markdownHtml(
@@ -146,10 +161,19 @@ function markdownHtml(
 	columns: Column[],
 	record: RecordRow | undefined,
 ): string {
-	const raw = marked.parse(interpolate(text, columns, record), {
-		async: false,
-	}) as string;
-	return DOMPurify.sanitize(raw);
+	const raw = marked.parse(
+		preprocessMarkdown(interpolate(text, columns, record)),
+		{
+			async: false,
+			gfm: true,
+		},
+	) as string;
+	const clean = DOMPurify.sanitize(raw, { ADD_ATTR: ["data-color"] });
+	// Kolory podmieniamy po sanityzacji, wyłącznie dla zwalidowanego hexa.
+	return clean.replace(
+		/<span data-color="(#[0-9a-fA-F]{3,6})">/g,
+		'<span style="color:$1">',
+	);
 }
 
 /** Kreator dokumentu: paleta bloków, kartka z drag & drop oraz inspektor właściwości. */
@@ -170,6 +194,7 @@ export function TemplateEditor({
 	);
 	const [toDelete, setToDelete] = useState<Template | null>(null);
 	const [saving, setSaving] = useState(false);
+	const editorApiRef = useRef<MarkdownEditorApi | null>(null);
 	const sensors = useSensors(
 		useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
 	);
@@ -239,30 +264,13 @@ export function TemplateEditor({
 	}
 
 	function insertVariable(key: string) {
-		const column = columns.find((item) => item.key === key);
-		if (selectedBlock?.kind === "markdown") {
-			const element = document.getElementById(
-				"md-editor-textarea",
-			) as HTMLTextAreaElement | null;
-			const text = selectedBlock.text;
-			const start = element?.selectionStart ?? text.length;
-			const end = element?.selectionEnd ?? text.length;
-			const snippet = `{{${key}}}`;
-			updateBlock(selectedBlock.id, {
-				text: text.slice(0, start) + snippet + text.slice(end),
-			});
-			requestAnimationFrame(() => {
-				element?.focus();
-				element?.setSelectionRange(
-					start + snippet.length,
-					start + snippet.length,
-				);
-			});
-		} else {
-			addBlock("variable", column?.id ?? null);
+		if (selectedBlock?.kind === "markdown" && editorApiRef.current) {
+			editorApiRef.current.insertText(`{{${key}}}`);
+			return;
 		}
+		const column = columns.find((item) => item.key === key);
+		addBlock("variable", column?.id ?? null);
 	}
-
 	function onDragEnd(event: DragEndEvent) {
 		const { active, over } = event;
 		if (!over || active.id === over.id) return;
@@ -331,6 +339,8 @@ export function TemplateEditor({
 			</div>
 		);
 	}
+
+	const paperWidthMm = draft.pageSize === "a4" ? 210 : 148;
 
 	return (
 		<div className="flex h-full flex-col gap-3 p-4">
@@ -449,7 +459,7 @@ export function TemplateEditor({
 									title={`{{${column.key}}}`}
 								>
 									<span className="truncate">{column.label}</span>
-									<code className="ml-2 shrink-0 text-[10px] text-slate-400">{`{{${column.key}}}`}</code>
+									<code className="ml-2 shrink-0 text-[11px] text-slate-400">{`{{${column.key}}}`}</code>
 								</button>
 							))}
 						</div>
@@ -459,45 +469,54 @@ export function TemplateEditor({
 				{/* Środek: kartka dokumentu z drag & drop */}
 				<div className="overflow-auto rounded-lg border border-slate-200 bg-slate-100 p-6">
 					<div
-						className={`mx-auto bg-white shadow-md ring-1 ring-slate-200 ${draft.pageSize === "a4" ? "paper-a4" : "paper-a5"}`}
-						style={{
-							padding: "18mm 20mm",
-							minHeight: draft.pageSize === "a4" ? 900 : 640,
-						}}
+						className="mx-auto"
+						style={{ maxWidth: paperWidthMm * PX_PER_MM }}
 					>
-						<DndContext
-							sensors={sensors}
-							collisionDetection={closestCenter}
-							onDragEnd={onDragEnd}
+						<Ruler widthMm={paperWidthMm} />
+						<div
+							className="bg-white ring-1 ring-slate-200 paper-sheet"
+							style={{
+								padding: "18mm 20mm",
+								minHeight:
+									paperWidthMm *
+									PX_PER_MM *
+									(draft.pageSize === "a4" ? 297 / 210 : 210 / 148),
+							}}
 						>
-							<SortableContext
-								items={draft.blocks.map((block) => block.id)}
-								strategy={verticalListSortingStrategy}
+							<DndContext
+								sensors={sensors}
+								collisionDetection={closestCenter}
+								onDragEnd={onDragEnd}
 							>
-								<div className="flex flex-col">
-									{draft.blocks.length === 0 && (
-										<p className="py-16 text-center text-sm text-slate-400">
-											Pusta kartka. Dodaj blok z palety po lewej stronie.
-										</p>
-									)}
-									{draft.blocks.map((block) => (
-										<SortableBlock
-											key={block.id}
-											block={block}
-											selected={block.id === selectedBlockId}
-											onSelect={() => setSelectedBlockId(block.id)}
-											onDelete={() => deleteBlock(block.id)}
-										>
-											<BlockPreview
+								<SortableContext
+									items={draft.blocks.map((block) => block.id)}
+									strategy={verticalListSortingStrategy}
+								>
+									<div className="flex flex-col">
+										{draft.blocks.length === 0 && (
+											<p className="py-16 text-center text-sm text-slate-400">
+												Pusta kartka. Dodaj blok z palety po lewej stronie.
+											</p>
+										)}
+										{draft.blocks.map((block) => (
+											<SortableBlock
+												key={block.id}
 												block={block}
-												columns={columns}
-												record={previewRecord}
-											/>
-										</SortableBlock>
-									))}
-								</div>
-							</SortableContext>
-						</DndContext>
+												selected={block.id === selectedBlockId}
+												onSelect={() => setSelectedBlockId(block.id)}
+												onDelete={() => deleteBlock(block.id)}
+											>
+												<BlockPreview
+													block={block}
+													columns={columns}
+													record={previewRecord}
+												/>
+											</SortableBlock>
+										))}
+									</div>
+								</SortableContext>
+							</DndContext>
+						</div>
 					</div>
 				</div>
 
@@ -511,6 +530,9 @@ export function TemplateEditor({
 							signatureColumns={signatureColumns}
 							onChange={(patch) => updateBlock(selectedBlock.id, patch)}
 							onDelete={() => deleteBlock(selectedBlock.id)}
+							onEditorReady={(api) => {
+								editorApiRef.current = api;
+							}}
 						/>
 					) : (
 						<p className="text-sm text-slate-500">
@@ -534,6 +556,37 @@ export function TemplateEditor({
 	);
 }
 
+/** Podziałka (linijka) nad kartką dokumentu: podziałka co 1/5/10 mm z opisem w cm. */
+function Ruler({ widthMm }: { widthMm: number }) {
+	const ticks = Array.from({ length: Math.floor(widthMm) + 1 }, (_, index) => index);
+	return (
+		<div
+			className="relative mb-1 h-6 overflow-hidden rounded-t border border-slate-200 bg-white"
+			aria-hidden
+		>
+			{ticks.map((mm) => {
+				const height = mm % 10 === 0 ? 12 : mm % 5 === 0 ? 8 : 4;
+				const color = mm % 10 === 0 ? "#475569" : mm % 5 === 0 ? "#94a3b8" : "#cbd5e1";
+				return (
+					<span
+						key={mm}
+						className="absolute bottom-0 w-px"
+						style={{ left: mm * PX_PER_MM, height, background: color }}
+					/>
+				);
+			})}
+			{Array.from({ length: Math.floor(widthMm / 20) + 1 }, (_, index) => (
+				<span
+					key={`label-${index}`}
+					className="absolute top-0.5 text-[9px] text-slate-400"
+					style={{ left: index * 20 * PX_PER_MM + 2 }}
+				>
+					{index * 2}
+				</span>
+			))}
+		</div>
+	);
+}
 function SortableBlock({
 	block,
 	selected,
@@ -589,6 +642,13 @@ function SortableBlock({
 					<Trash2 className="h-3.5 w-3.5" />
 				</button>
 			</div>
+			<span
+				className={`pointer-events-none absolute -top-2 right-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200 transition-opacity ${
+					selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+				}`}
+			>
+				{KIND_META[block.kind].label}
+			</span>
 			{children}
 		</div>
 	);
@@ -620,6 +680,8 @@ function BlockPreview({
 						...marginStyle,
 						textAlign: block.align,
 						fontSize: block.fontSizePt * 1.333,
+						color: block.color ?? undefined,
+						lineHeight: block.lineHeight ?? 1,
 					}}
 					dangerouslySetInnerHTML={{
 						__html: markdownHtml(
@@ -665,7 +727,7 @@ function BlockPreview({
 							<div className="h-12 w-full border-b border-dotted border-slate-500" />
 						)}
 						{block.caption && (
-							<span className="mt-1 text-[10px] text-slate-500">
+							<span className="mt-1 text-[11px] text-slate-500">
 								{block.caption}
 							</span>
 						)}
@@ -676,7 +738,7 @@ function BlockPreview({
 		case "spacer":
 			return (
 				<div
-					className="flex items-center justify-center rounded border border-dashed border-slate-300 text-[10px] text-slate-400"
+					className="flex items-center justify-center rounded border border-transparent text-[11px] text-transparent transition-colors hover:border-dashed hover:border-slate-300 hover:text-slate-400"
 					style={{ height: Math.max(block.heightMm * PX_PER_MM, 12) }}
 				>
 					odstęp {block.heightMm} mm
@@ -690,7 +752,7 @@ function BlockPreview({
 			const renderSide = (column: Column | undefined, caption: string) => (
 				<div>
 					{caption && (
-						<div className="text-[9px] text-slate-500">{caption}</div>
+						<div className="text-[11px] text-slate-500">{caption}</div>
 					)}
 					{column?.colType === "signature" ? (
 						record?.signatures[column.id] ? (
@@ -728,12 +790,14 @@ function Inspector({
 	signatureColumns,
 	onChange,
 	onDelete,
+	onEditorReady,
 }: {
 	block: Block;
 	columns: Column[];
 	signatureColumns: Column[];
 	onChange: (patch: Partial<Block>) => void;
 	onDelete: () => void;
+	onEditorReady: (api: MarkdownEditorApi) => void;
 }) {
 	return (
 		<div className="flex flex-col gap-3">
@@ -751,35 +815,13 @@ function Inspector({
 			</div>
 
 			{block.kind === "markdown" && (
-				<>
-					<div>
-						<label className="label" htmlFor="md-editor-textarea">
-							Treść Markdown
-						</label>
-						<textarea
-							id="md-editor-textarea"
-							className="field min-h-32 font-mono text-xs"
-							rows={8}
-							value={block.text}
-							onChange={(event) => onChange({ text: event.target.value })}
-							placeholder={"# Tytuł\\nDzień dobry **{{imie}}**"}
-						/>
-						<p className="mt-1 text-[11px] leading-snug text-slate-500">
-							Obsługiwane: # nagłówki, **pogrubienie**, *kursywa*, listy, ---
-							oraz zmienne {"{{klucz}}"}.
-						</p>
-					</div>
-					<NumberField
-						label="Rozmiar fontu (pt)"
-						value={block.fontSizePt}
-						min={6}
-						max={48}
-						step={0.5}
-						onChange={(value) => onChange({ fontSizePt: value })}
-					/>
-				</>
+				<RichMarkdownEditor
+					key={block.id}
+					value={block.text}
+					onChange={(text) => onChange({ text })}
+					onReady={onEditorReady}
+				/>
 			)}
-
 			{block.kind === "variable" && (
 				<>
 					<ColumnSelect

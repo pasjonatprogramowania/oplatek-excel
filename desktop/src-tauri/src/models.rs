@@ -13,6 +13,7 @@ pub enum ColumnType {
     Datetime,
     Boolean,
     Signature,
+    Formula,
 }
 
 impl ColumnType {
@@ -24,6 +25,7 @@ impl ColumnType {
             ColumnType::Datetime => "datetime",
             ColumnType::Boolean => "boolean",
             ColumnType::Signature => "signature",
+            ColumnType::Formula => "formula",
         }
     }
 
@@ -35,6 +37,7 @@ impl ColumnType {
             "datetime" => Ok(ColumnType::Datetime),
             "boolean" => Ok(ColumnType::Boolean),
             "signature" => Ok(ColumnType::Signature),
+            "formula" => Ok(ColumnType::Formula),
             other => Err(format!("Nieznany typ kolumny: {other}")),
         }
     }
@@ -50,6 +53,9 @@ pub struct Column {
     pub col_type: ColumnType,
     pub position: i64,
     pub required: bool,
+    /// Formuła dla kolumn typu \`formula\` (np. \`{{ile}} * 2\` albo \`SUM({{ile}})\`).
+    #[serde(default)]
+    pub formula: Option<String>,
 }
 
 /// Zapisany podpis (PNG) w wierszu.
@@ -98,6 +104,10 @@ fn default_spacer_height() -> f64 {
     10.0
 }
 
+fn default_line_height() -> f64 {
+    1.0
+}
+
 /// Blok szablonu dokumentu (kreator drag & drop).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
@@ -118,6 +128,12 @@ pub enum Block {
         margin_bottom_mm: f64,
         #[serde(default = "default_font_size")]
         font_size_pt: f64,
+        /// Kolor tekstu w formacie \`#rrggbb\` (brak = domyślny kolor dokumentu).
+        #[serde(default)]
+        color: Option<String>,
+        /// Interlinia jako mnożnik (1.0 = domyślna).
+        #[serde(default = "default_line_height")]
+        line_height: f64,
     },
     Variable {
         id: String,
@@ -305,6 +321,7 @@ pub fn default_columns() -> Vec<Column> {
             col_type: ColumnType::Text,
             position: 0,
             required: false,
+            formula: None,
         },
         Column {
             id: "nazwisko".into(),
@@ -313,6 +330,7 @@ pub fn default_columns() -> Vec<Column> {
             col_type: ColumnType::Text,
             position: 1,
             required: false,
+            formula: None,
         },
         Column {
             id: "ile".into(),
@@ -321,6 +339,7 @@ pub fn default_columns() -> Vec<Column> {
             col_type: ColumnType::Number,
             position: 2,
             required: false,
+            formula: None,
         },
         Column {
             id: "kiedy".into(),
@@ -329,6 +348,7 @@ pub fn default_columns() -> Vec<Column> {
             col_type: ColumnType::Date,
             position: 3,
             required: false,
+            formula: None,
         },
         Column {
             id: "podpis".into(),
@@ -337,6 +357,7 @@ pub fn default_columns() -> Vec<Column> {
             col_type: ColumnType::Signature,
             position: 4,
             required: false,
+            formula: None,
         },
     ]
 }
@@ -355,6 +376,8 @@ pub fn default_template() -> Template {
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 4.0,
                 font_size_pt: 16.0,
+                color: None,
+                line_height: 1.0,
             },
             Block::Markdown {
                 id: "blok-tresc".into(),
@@ -363,6 +386,8 @@ pub fn default_template() -> Template {
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 2.0,
                 font_size_pt: 11.0,
+                color: None,
+                line_height: 1.0,
             },
             Block::Markdown {
                 id: "blok-osoba".into(),
@@ -371,6 +396,8 @@ pub fn default_template() -> Template {
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 0.0,
                 font_size_pt: 11.0,
+                color: None,
+                line_height: 1.0,
             },
             Block::Markdown {
                 id: "blok-ilosc".into(),
@@ -379,6 +406,8 @@ pub fn default_template() -> Template {
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 0.0,
                 font_size_pt: 11.0,
+                color: None,
+                line_height: 1.0,
             },
             Block::Spacer {
                 id: "blok-odstep".into(),
