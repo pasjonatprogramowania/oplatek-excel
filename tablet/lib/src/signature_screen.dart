@@ -116,40 +116,61 @@ class _SignatureScreenState extends State<SignatureScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _sending || !_hasInk ? null : _clear,
-                      icon: const Icon(Icons.restart_alt),
-                      label: const Text('Wyczyść'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _sending ? null : _cancel,
-                      style: OutlinedButton.styleFrom(foregroundColor: kTextSecondary),
-                      icon: const Icon(Icons.close),
-                      label: const Text('Anuluj'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    flex: 2,
-                    child: FilledButton.icon(
-                      onPressed: _sending || !_hasInk ? null : _send,
-                      icon: _sending
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2.4, color: Color(0xFF0B0B0D)),
-                            )
-                          : const Icon(Icons.send),
-                      label: Text(_sending ? 'Wysyłanie…' : 'Wyślij'),
-                    ),
-                  ),
-                ],
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final wide = constraints.maxWidth >= 560;
+                  final clearButton = OutlinedButton(
+                    onPressed: _sending || !_hasInk ? null : _clear,
+                    child: const Text('Wyczyść'),
+                  );
+                  final cancelButton = OutlinedButton(
+                    onPressed: _sending ? null : _cancel,
+                    style: OutlinedButton.styleFrom(foregroundColor: kTextSecondary),
+                    child: const Text('Anuluj'),
+                  );
+                  final sendButton = FilledButton(
+                    onPressed: _sending || !_hasInk ? null : _send,
+                    child: _sending
+                        ? const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(strokeWidth: 2.4, color: Color(0xFF0B0B0D)),
+                              ),
+                              SizedBox(width: 10),
+                              Text('Wysyłanie…'),
+                            ],
+                          )
+                        : const Text('Wyślij'),
+                  );
+                  if (wide) {
+                    return Row(
+                      children: [
+                        Expanded(child: clearButton),
+                        const SizedBox(width: 12),
+                        Expanded(child: cancelButton),
+                        const SizedBox(width: 12),
+                        Expanded(flex: 2, child: sendButton),
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      sendButton,
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(child: clearButton),
+                          const SizedBox(width: 8),
+                          Expanded(child: cancelButton),
+                        ],
+                      ),
+                    ],
+                  );
+                },
               ),
             ],
           ),

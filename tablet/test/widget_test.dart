@@ -1,41 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oplatek_tablet/src/app.dart';
 import 'package:oplatek_tablet/src/connection.dart';
-import 'package:oplatek_tablet/src/notifications.dart';
 import 'package:oplatek_tablet/src/protocol.dart';
-import 'package:oplatek_tablet/src/storage.dart';
 
-class _FakeNotifications extends NotificationService {}
-
-class _MemoryStorage extends PairingStorage {
-  PairingConfig? saved;
-  bool wakelock = true;
-
-  @override
-  Future<PairingConfig?> load() async => saved;
-
-  @override
-  Future<void> save(PairingConfig config) async {
-    saved = config;
-  }
-
-  @override
-  Future<void> clear() async {
-    saved = null;
-  }
-
-  @override
-  Future<bool> loadWakelock() async => wakelock;
-
-  @override
-  Future<void> saveWakelock(bool value) async {
-    wakelock = value;
-  }
-}
+import 'test_helpers.dart';
 
 void main() {
   testWidgets('ekran parowania pokazuje polskie pola i przyciski', (tester) async {
-    final controller = ConnectionController(storage: _MemoryStorage(), notifications: _FakeNotifications());
+    final controller = ConnectionController(storage: MemoryPairingStorage(), notifications: FakeNotifications());
     await tester.pumpWidget(OplatekApp(controller: controller));
     expect(find.text('Katalog opłatka'), findsOneWidget);
     expect(find.text('Adres komputera'), findsOneWidget);
@@ -45,7 +17,7 @@ void main() {
   });
 
   testWidgets('tryb czuwania po połączeniu', (tester) async {
-    final controller = ConnectionController(storage: _MemoryStorage(), notifications: _FakeNotifications())
+    final controller = ConnectionController(storage: MemoryPairingStorage(), notifications: FakeNotifications())
       ..state = TabletConnectionState.connected
       ..hostName = 'BIURO-PC';
     await tester.pumpWidget(OplatekApp(controller: controller));
@@ -55,7 +27,7 @@ void main() {
   });
 
   testWidgets('prośba o podpis otwiera pad podpisu', (tester) async {
-    final controller = ConnectionController(storage: _MemoryStorage(), notifications: _FakeNotifications())
+    final controller = ConnectionController(storage: MemoryPairingStorage(), notifications: FakeNotifications())
       ..state = TabletConnectionState.connected
       ..hostName = 'BIURO-PC'
       ..pendingRequest = const SignatureRequest(
