@@ -30,6 +30,12 @@ jobs:
             VERSION=$(grep -m1 '^version' desktop/src-tauri/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
             echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
           fi
+      - name: Utwórz draft wydania (jeśli nie istnieje)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Katalog opłatka $TAG" --notes "Artefakty wydania: desktop (Windows, Linux, macOS universal) oraz tablet (Android APK, iOS IPA)."
 
   desktop:
     name: Desktop (${{ matrix.label }})
@@ -104,9 +110,7 @@ jobs:
       - name: Dołącz APK do wydania
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "${{ needs.version.outputs.tag }}" >/dev/null 2>&1 || sleep 30
-          gh release upload "${{ needs.version.outputs.tag }}" tablet/build/app/outputs/flutter-apk/app-release.apk --clobber
+        run: gh release upload "${{ needs.version.outputs.tag }}" tablet/build/app/outputs/flutter-apk/app-release.apk --clobber
 
   tablet-ios:
     name: Tablet (iOS bez podpisu)
@@ -132,9 +136,7 @@ jobs:
       - name: Dołącz IPA do wydania
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "${{ needs.version.outputs.tag }}" >/dev/null 2>&1 || sleep 30
-          gh release upload "${{ needs.version.outputs.tag }}" tablet/oplatek-tablet-unsigned.ipa --clobber
+        run: gh release upload "${{ needs.version.outputs.tag }}" tablet/oplatek-tablet-unsigned.ipa --clobber
 
   publish-release:
     name: Automatyczna publikacja wydania

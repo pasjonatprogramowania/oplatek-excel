@@ -205,7 +205,7 @@ Serwer demo (bez GUI) z automatyczną prośbą o podpis:
 
 ```powershell
 cd desktop/src-tauri
-cargo run --bin ws_demo -- --auto-request
+cargo run --features ws-demo --bin ws_demo -- --auto-request
 ```
 
 W drugim terminalu symulator tabletu (tylko biblioteka standardowa Pythona):
