@@ -95,7 +95,7 @@ flutter test
 
 ## Wydania (GitHub Actions)
 
-Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) uruchamia się po tagu `v*` (lub ręcznie z `workflow_dispatch`) i dołącza artefakty do draftu wydania:
+Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) uruchamia się automatycznie po zmianach na `master`/`main` (wersja z `desktop/src-tauri/Cargo.toml` → tag `v<wersja>`) albo po tagu `v*`; po zbudowaniu artefaktów wydanie jest publikowane automatycznie z notatkami z historii git:
 
 | Platforma | Artefakt | Runner |
 | --- | --- | --- |

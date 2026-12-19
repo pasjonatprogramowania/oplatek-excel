@@ -2,15 +2,38 @@ name: Release
 
 on:
   push:
+    branches: [master, main]
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  version:
+    name: Wersja wydania
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        name: Ustal tag (z tagu git albo wersji z Cargo.toml)
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            VERSION=$(grep -m1 '^version' desktop/src-tauri/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+            echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          fi
+
   desktop:
     name: Desktop (${{ matrix.label }})
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -52,15 +75,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "Katalog opłatka ${{ github.ref_name }}"
-          releaseBody: |
-            Wydanie Katalog opłatka.
-
-            - Desktop: Windows (.msi/.exe), Linux (.deb/.AppImage/.rpm), macOS (.dmg, universal)
-            - Tablet: Android (.apk), iOS (niepodpisany .ipa - do instalacji potrzebny certyfikat Apple)
-
-            Artefakty iOS/macOS są niepodpisane lub podpisane tylko gdy ustawiono sekrety certyfikatów.
+          tagName: ${{ needs.version.outputs.tag }}
+          releaseName: "Katalog opłatka ${{ needs.version.outputs.tag }}"
+          releaseBody: "Artefakty wydania: desktop (Windows, Linux, macOS universal) oraz tablet (Android APK, iOS IPA)."
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
@@ -68,7 +85,7 @@ jobs:
   tablet-android:
     name: Tablet (Android APK)
     runs-on: ubuntu-latest
-    needs: desktop
+    needs: version
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -87,12 +104,14 @@ jobs:
       - name: Dołącz APK do wydania
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload ${{ github.ref_name }} tablet/build/app/outputs/flutter-apk/app-release.apk --clobber
+        run: |
+          gh release view "${{ needs.version.outputs.tag }}" >/dev/null 2>&1 || sleep 30
+          gh release upload "${{ needs.version.outputs.tag }}" tablet/build/app/outputs/flutter-apk/app-release.apk --clobber
 
   tablet-ios:
     name: Tablet (iOS bez podpisu)
     runs-on: macos-latest
-    needs: desktop
+    needs: version
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -113,4 +132,38 @@ jobs:
       - name: Dołącz IPA do wydania
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload ${{ github.ref_name }} tablet/oplatek-tablet-unsigned.ipa --clobber
+        run: |
+          gh release view "${{ needs.version.outputs.tag }}" >/dev/null 2>&1 || sleep 30
+          gh release upload "${{ needs.version.outputs.tag }}" tablet/oplatek-tablet-unsigned.ipa --clobber
+
+  publish-release:
+    name: Automatyczna publikacja wydania
+    runs-on: ubuntu-latest
+    needs: [version, desktop, tablet-android, tablet-ios]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Wygeneruj notatki wydania z historii git
+        run: |
+          TAG="${{ needs.version.outputs.tag }}"
+          PREV=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          {
+            echo "## Zmiany"
+            echo
+            if [ -n "$PREV" ]; then
+              git log --pretty=format:'- %s (%h)' "$PREV..HEAD"
+            else
+              git log --pretty=format:'- %s (%h)'
+            fi
+            echo
+            echo
+            echo "## Artefakty"
+            echo "- Desktop: Windows (.msi/.exe), Linux (.deb/.AppImage/.rpm), macOS (.dmg, universal)"
+            echo "- Tablet: Android (.apk), iOS (.ipa, niepodpisany)"
+          } > notes.md
+          cat notes.md
+      - name: Opublikuj wydanie (usuń draft)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "${{ needs.version.outputs.tag }}" --notes-file notes.md --draft=false
