@@ -2,6 +2,8 @@ import 'dart:convert';
 
 /// Wersja protokołu (lustrzana wobec protocol/schema.json).
 const int protocolVersion = 1;
+/// Domyślny port serwera LAN aplikacji desktopowej.
+const int defaultLanPort = 8765;
 
 /// Maksymalny rozmiar ramki WebSocket: 2 MiB.
 const int maxFrameBytes = 2 * 1024 * 1024;
@@ -213,7 +215,7 @@ class PairingConfig {
   static String normalizeWsUrl(String input) {
     var value = input.trim();
     if (value.isEmpty) {
-      throw const FormatException('Podaj adres serwera.');
+      throw const FormatException('Podaj adres komputera.');
     }
     if (value.startsWith('http://')) {
       value = 'ws://${value.substring('http://'.length)}';
@@ -222,13 +224,16 @@ class PairingConfig {
     } else if (!value.startsWith('ws://') && !value.startsWith('wss://')) {
       value = 'ws://$value';
     }
-    final uri = Uri.tryParse(value);
+    var uri = Uri.tryParse(value);
     if (uri == null || uri.host.isEmpty) {
-      throw const FormatException('Adres serwera jest nieprawidłowy (np. ws://192.168.1.10:8765/ws).');
+      throw const FormatException('Adres jest nieprawidłowy. Podaj IP komputera, np. 192.168.1.10.');
+    }
+    if (!uri.hasPort) {
+      uri = uri.replace(port: defaultLanPort);
     }
     if (uri.path.isEmpty || uri.path == '/') {
-      value = '${value.replaceAll(RegExp(r"/+$"), "")}/ws';
+      uri = uri.replace(path: '/ws');
     }
-    return value;
+    return uri.toString();
   }
 }

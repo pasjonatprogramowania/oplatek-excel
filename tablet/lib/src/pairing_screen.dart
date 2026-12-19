@@ -91,7 +91,7 @@ class _PairingScreenState extends State<PairingScreen> {
                   autocorrect: false,
                   decoration: const InputDecoration(
                     labelText: 'Adres komputera',
-                    hintText: 'ws://192.168.1.10:8765/ws',
+                    hintText: 'np. 192.168.1.10 (port i ścieżka dodadzą się same)',
                   ),
                 ),
                 const SizedBox(height: 16),

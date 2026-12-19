@@ -21,6 +21,8 @@ void main() {
 
     test('normalizuje ręcznie wpisany adres', () {
       expect(PairingConfig.normalizeWsUrl('192.168.1.10:8765'), 'ws://192.168.1.10:8765/ws');
+      expect(PairingConfig.normalizeWsUrl('192.168.1.10'), 'ws://192.168.1.10:8765/ws');
+      expect(PairingConfig.normalizeWsUrl('192.168.1.10:9000'), 'ws://192.168.1.10:9000/ws');
       expect(PairingConfig.normalizeWsUrl('ws://192.168.1.10:8765/ws'), 'ws://192.168.1.10:8765/ws');
       expect(PairingConfig.normalizeWsUrl('http://192.168.1.10:8765/'), 'ws://192.168.1.10:8765/ws');
       expect(() => PairingConfig.normalizeWsUrl('   '), throwsFormatException);
