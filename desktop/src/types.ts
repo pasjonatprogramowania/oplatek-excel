@@ -11,6 +11,8 @@ export interface Column {
 	position: number;
 	required: boolean;
 	formula: string | null;
+	/** Identyfikator tabeli (katalogu), do której należy kolumna. */
+	tableId: string;
 }
 
 /** Katalog danych (tabela) - wiele niezależnych tabel w jednej bazie. */
@@ -38,7 +40,7 @@ export interface RecordRow {
 	updatedAt: string;
 }
 
-export type Align = "left" | "center" | "right";
+export type Align = "left" | "center" | "right" | "justify";
 
 interface BlockBase {
 	id: string;
@@ -50,6 +52,8 @@ export interface MarkdownBlock extends BlockBase {
 	align: Align;
 	marginTopMm: number;
 	marginBottomMm: number;
+	marginLeftMm: number;
+	marginRightMm: number;
 	fontSizePt: number;
 	color: string | null;
 	lineHeight: number;
@@ -62,6 +66,8 @@ export interface VariableBlock extends BlockBase {
 	align: Align;
 	marginTopMm: number;
 	marginBottomMm: number;
+	marginLeftMm: number;
+	marginRightMm: number;
 	fontSizePt: number;
 }
 
@@ -72,6 +78,8 @@ export interface SignatureBlock extends BlockBase {
 	align: Align;
 	marginTopMm: number;
 	marginBottomMm: number;
+	marginLeftMm: number;
+	marginRightMm: number;
 	widthMm: number;
 }
 
@@ -94,7 +102,76 @@ export interface Columns2Block extends BlockBase {
 	rightCaption: string;
 	marginTopMm: number;
 	marginBottomMm: number;
+	marginLeftMm: number;
+	marginRightMm: number;
 	fontSizePt: number;
+	align: Align;
+}
+
+export interface TableBlock extends BlockBase {
+	kind: "table";
+	/** Wiersze tabeli; pierwszy wiersz to nagłówek. */
+	rows: string[][];
+	/** Szerokości kolumn w mm (pusta lista = równe szerokości). */
+	columnWidthsMm: number[];
+	/** Tło nagłówka `#rrggbb` (null = bez wypełnienia). */
+	headerBackground: string | null;
+	/** Kolor obramowania `#rrggbb` (null = domyślna szarość). */
+	borderColor: string | null;
+	borderWidthPt: number;
+	striped: boolean;
+	cellPaddingPt: number;
+	fontSizePt: number;
+	align: Align;
+	marginTopMm: number;
+	marginBottomMm: number;
+	marginLeftMm: number;
+	marginRightMm: number;
+}
+
+export interface ImageBlock extends BlockBase {
+	kind: "image";
+	/** Data URL PNG/JPEG. */
+	source: string;
+	widthMm: number;
+	/** Wysokość w mm (null = zachowaj proporcje szerokości). */
+	heightMm: number | null;
+	keepAspect: boolean;
+	align: Align;
+	marginTopMm: number;
+	marginBottomMm: number;
+	marginLeftMm: number;
+	marginRightMm: number;
+}
+
+/** Kolumna bloku układu: opcjonalne źródło danych i podpis. */
+export interface ColumnSlot {
+	columnId: string | null;
+	caption: string;
+}
+
+export interface ColumnsBlock extends BlockBase {
+	kind: "columns";
+	columns: ColumnSlot[];
+	marginTopMm: number;
+	marginBottomMm: number;
+	marginLeftMm: number;
+	marginRightMm: number;
+	fontSizePt: number;
+	gapMm: number;
+	align: Align;
+}
+
+export type Layer = "above" | "below";
+
+export interface AbsoluteBlock extends BlockBase {
+	kind: "absolute";
+	xMm: number;
+	yMm: number;
+	/** Warstwa względem treści strony. */
+	layer: Layer;
+	/** Zawartość elementu (dowolny blok). */
+	child: Block;
 }
 
 export type Block =
@@ -103,15 +180,28 @@ export type Block =
 	| SignatureBlock
 	| SpacerBlock
 	| SeparatorBlock
-	| Columns2Block;
+	| Columns2Block
+	| ColumnsBlock
+	| TableBlock
+	| ImageBlock
+	| AbsoluteBlock;
 
 export type BlockKind = Block["kind"];
+
+/** Marginesy strony dokumentu w mm. */
+export interface PageMargins {
+	topMm: number;
+	bottomMm: number;
+	leftMm: number;
+	rightMm: number;
+}
 
 export interface Template {
 	id: string;
 	name: string;
 	pageSize: "a4" | "a5";
 	blocks: Block[];
+	margins: PageMargins;
 	updatedAt: string;
 }
 

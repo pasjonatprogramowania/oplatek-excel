@@ -138,6 +138,7 @@ pub fn run() {
             commands::import_preview,
             commands::import_apply,
             commands::generate_pdf,
+            commands::read_image_data_url,
         ])
         .run(tauri::generate_context!())
         .expect("błąd uruchamiania aplikacji Tauri");

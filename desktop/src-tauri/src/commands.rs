@@ -1,8 +1,9 @@
 //! Komendy Tauri (mostek backend <-> frontend).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tauri::State;
@@ -395,6 +396,42 @@ pub async fn generate_pdf(
     .map_err(|e| format!("Błąd zadania generowania PDF: {e}"))?
 }
 
+// ---------- Obrazy ----------
+
+/// Limit rozmiaru obrazu wczytywanego do szablonu dokumentu.
+const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
+/// Rozpoznaje PNG/JPEG po magic bytes i koduje obraz jako data URL.
+fn image_data_url(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err("Obraz jest za duży (limit 5 MB).".to_string());
+    }
+    let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else {
+        return Err("Nieobsługiwany format obrazu (dozwolone: PNG, JPEG).".to_string());
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{mime};base64,{encoded}"))
+}
+
+fn read_image_data_url_sync(path: &Path) -> Result<String, String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("Nie udało się odczytać pliku obrazu: {e}"))?;
+    image_data_url(&bytes)
+}
+
+/// Odczyt obrazu z dysku jako data URL (PNG/JPEG, limit 5 MB).
+#[tauri::command]
+pub async fn read_image_data_url(path: String) -> Result<String, String> {
+    let path = path_from_string(path);
+    tauri::async_runtime::spawn_blocking(move || read_image_data_url_sync(&path))
+        .await
+        .map_err(|e| format!("Błąd zadania odczytu obrazu: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,5 +451,14 @@ mod tests {
         assert!(!info.server_running);
         assert!(info.qr_svg.contains("<svg"));
         assert!(info.warning.unwrap().contains("brak serwera"));
+    }
+
+    #[test]
+    fn image_data_url_detects_png_and_jpeg() {
+        let png = image_data_url(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A]).unwrap();
+        assert!(png.starts_with("data:image/png;base64,"));
+        let jpeg = image_data_url(&[0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+        assert!(jpeg.starts_with("data:image/jpeg;base64,"));
+        assert!(image_data_url(b"nie obraz").is_err());
     }
 }

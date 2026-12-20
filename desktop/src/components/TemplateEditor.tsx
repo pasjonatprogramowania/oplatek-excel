@@ -14,16 +14,21 @@ import {
 	arrayMove,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { open } from "@tauri-apps/plugin-dialog";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import {
 	Columns2,
+	Columns3,
 	GripVertical,
+	Image as ImageIcon,
 	Minus,
+	Move,
 	PenLine,
 	Plus,
 	Save,
 	Space,
+	Table2,
 	Trash2,
 	Type,
 	Variable as VariableIcon,
@@ -38,7 +43,13 @@ import type {
 	Block,
 	BlockKind,
 	Column,
+	ColumnSlot,
+	ColumnsBlock,
+	ImageBlock,
+	Layer,
+	PageMargins,
 	RecordRow,
+	TableBlock,
 	Template,
 } from "../types";
 import { ConfirmDialog } from "./ui";
@@ -61,13 +72,29 @@ const KIND_META: Record<BlockKind, { label: string; icon: typeof Type }> = {
 	spacer: { label: "Odstęp", icon: Space },
 	separator: { label: "Separator", icon: Minus },
 	columns2: { label: "2 kolumny", icon: Columns2 },
+	columns: { label: "Kolumny", icon: Columns3 },
+	table: { label: "Tabela", icon: Table2 },
+	image: { label: "Obraz", icon: ImageIcon },
+	absolute: { label: "Pozycjonowany", icon: Move },
 };
 
+/** Bloki dostępne w palecie (absolute powstaje przez opakowanie istniejącego bloku). */
+const PALETTE_KINDS = (Object.keys(KIND_META) as BlockKind[]).filter(
+	(kind) => kind !== "absolute",
+);
+
+/** Domyślna liczba kolumn nowego bloku układu i maksymalna dozwolona. */
+const DEFAULT_COLUMNS_COUNT = 3;
+const MAX_COLUMNS_COUNT = 12;
+
+function makeId(): string {
+	return typeof crypto.randomUUID === "function"
+		? crypto.randomUUID()
+		: `blok-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
 function newBlock(kind: BlockKind, columnId: string | null = null): Block {
-	const id =
-		typeof crypto.randomUUID === "function"
-			? crypto.randomUUID()
-			: `blok-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+	const id = makeId();
 	switch (kind) {
 		case "markdown":
 			return {
@@ -77,6 +104,8 @@ function newBlock(kind: BlockKind, columnId: string | null = null): Block {
 				align: "left",
 				marginTopMm: 0,
 				marginBottomMm: 0,
+				marginLeftMm: 0,
+				marginRightMm: 0,
 				fontSizePt: 11,
 				color: null,
 				lineHeight: 1,
@@ -90,6 +119,8 @@ function newBlock(kind: BlockKind, columnId: string | null = null): Block {
 				align: "left",
 				marginTopMm: 0,
 				marginBottomMm: 0,
+				marginLeftMm: 0,
+				marginRightMm: 0,
 				fontSizePt: 11,
 			};
 		case "signature":
@@ -101,6 +132,8 @@ function newBlock(kind: BlockKind, columnId: string | null = null): Block {
 				align: "left",
 				marginTopMm: 0,
 				marginBottomMm: 0,
+				marginLeftMm: 0,
+				marginRightMm: 0,
 				widthMm: 70,
 			};
 		case "spacer":
@@ -117,7 +150,70 @@ function newBlock(kind: BlockKind, columnId: string | null = null): Block {
 				rightCaption: "",
 				marginTopMm: 2,
 				marginBottomMm: 0,
+				marginLeftMm: 0,
+				marginRightMm: 0,
 				fontSizePt: 11,
+				align: "left",
+			};
+		case "columns":
+			return {
+				kind,
+				id,
+				columns: Array.from({ length: DEFAULT_COLUMNS_COUNT }, (_, index) => ({
+					columnId: index === 0 ? columnId : null,
+					caption: "",
+				})),
+				marginTopMm: 2,
+				marginBottomMm: 0,
+				marginLeftMm: 0,
+				marginRightMm: 0,
+				fontSizePt: 11,
+				gapMm: 12,
+				align: "left",
+			};
+		case "table":
+			return {
+				kind,
+				id,
+				rows: [
+					["Kolumna 1", "Kolumna 2"],
+					["", ""],
+				],
+				columnWidthsMm: [],
+				headerBackground: "#f1f5f9",
+				borderColor: "#94a3b8",
+				borderWidthPt: 0.5,
+				striped: false,
+				cellPaddingPt: 5,
+				fontSizePt: 11,
+				align: "left",
+				marginTopMm: 2,
+				marginBottomMm: 2,
+				marginLeftMm: 0,
+				marginRightMm: 0,
+			};
+		case "image":
+			return {
+				kind,
+				id,
+				source: "",
+				widthMm: 70,
+				heightMm: null,
+				keepAspect: true,
+				align: "left",
+				marginTopMm: 2,
+				marginBottomMm: 2,
+				marginLeftMm: 0,
+				marginRightMm: 0,
+			};
+		case "absolute":
+			return {
+				kind,
+				id,
+				xMm: 10,
+				yMm: 10,
+				layer: "above",
+				child: newBlock("markdown"),
 			};
 	}
 }
@@ -202,6 +298,12 @@ export function TemplateEditor({
 		records[0]?.id ?? "",
 	);
 	const [toDelete, setToDelete] = useState<Template | null>(null);
+	const marginFields: { key: keyof PageMargins; label: string }[] = [
+		{ key: "topMm", label: "Góra" },
+		{ key: "bottomMm", label: "Dół" },
+		{ key: "leftMm", label: "Lewo" },
+		{ key: "rightMm", label: "Prawo" },
+	];
 	const [saving, setSaving] = useState(false);
 	const editorApiRef = useRef<MarkdownEditorApi | null>(null);
 	const sensors = useSensors(
@@ -274,6 +376,42 @@ export function TemplateEditor({
 		});
 	}
 
+	/** Owija blok w Absolute (pozycjonowanie swobodne), zachowując jego zawartość. */
+	function wrapAbsolute(id: string) {
+		setDraft((current) => {
+			if (!current) return current;
+			const index = current.blocks.findIndex((block) => block.id === id);
+			const block = current.blocks[index];
+			if (!block || block.kind === "absolute") return current;
+			const wrapper: Block = {
+				kind: "absolute",
+				id: makeId(),
+				xMm: 10,
+				yMm: 10,
+				layer: "above",
+				child: block,
+			};
+			const blocks = [...current.blocks];
+			blocks[index] = wrapper;
+			setSelectedBlockId(wrapper.id);
+			return { ...current, blocks };
+		});
+	}
+
+	/** Odpina Absolute i przywraca jego zawartość do przepływu strony. */
+	function unwrapAbsolute(id: string) {
+		setDraft((current) => {
+			if (!current) return current;
+			const index = current.blocks.findIndex((block) => block.id === id);
+			const block = current.blocks[index];
+			if (!block || block.kind !== "absolute") return current;
+			const blocks = [...current.blocks];
+			blocks[index] = block.child;
+			setSelectedBlockId(block.child.id);
+			return { ...current, blocks };
+		});
+	}
+
 	function insertVariable(key: string) {
 		if (selectedBlock?.kind === "markdown" && editorApiRef.current) {
 			editorApiRef.current.insertText(`{{${key}}}`);
@@ -336,6 +474,7 @@ export function TemplateEditor({
 			name: "Nowy szablon",
 			pageSize: "a4",
 			blocks: [newBlock("markdown")],
+			margins: { topMm: 18, bottomMm: 18, leftMm: 20, rightMm: 20 },
 			updatedAt: "",
 		};
 		setDraft(template);
@@ -388,6 +527,35 @@ export function TemplateEditor({
 					<option value="a4">A4</option>
 					<option value="a5">A5</option>
 				</select>
+				<div className="flex items-center gap-1">
+					<span className="text-xs text-slate-500">Marginesy:</span>
+					{marginFields.map(({ key, label }) => (
+						<label
+							key={key}
+							className="flex items-center gap-1 text-xs text-slate-500"
+							title={`Margines ${label.toLowerCase()} (mm)`}
+						>
+							<span>{label}</span>
+							<input
+								className="field !w-16 !px-1 !py-0.5 text-xs"
+								type="number"
+								min={0}
+								max={100}
+								step={1}
+								value={draft.margins[key]}
+								onChange={(event) => {
+									const parsed = Number(event.target.value);
+									updateDraft({
+										margins: {
+											...draft.margins,
+											[key]: Number.isFinite(parsed) ? parsed : 0,
+										},
+									});
+								}}
+							/>
+						</label>
+					))}
+				</div>
 				<div className="mx-1 h-5 w-px bg-slate-300" />
 				<select
 					className="field w-64"
@@ -441,7 +609,7 @@ export function TemplateEditor({
 					<div>
 						<p className="label">Bloki</p>
 						<div className="flex flex-col gap-1">
-							{(Object.keys(KIND_META) as BlockKind[]).map((kind) => {
+							{PALETTE_KINDS.map((kind) => {
 								const Icon = KIND_META[kind].icon;
 								return (
 									<button
@@ -449,7 +617,10 @@ export function TemplateEditor({
 										className="btn-secondary justify-start"
 										onClick={() => addBlock(kind)}
 									>
-										<Icon className="h-4 w-4" /> {KIND_META[kind].label}
+										<Icon className="h-4 w-4" />{" "}
+										{kind === "columns"
+											? `${KIND_META[kind].label} (${DEFAULT_COLUMNS_COUNT})`
+											: KIND_META[kind].label}
 									</button>
 								);
 							})}
@@ -487,7 +658,9 @@ export function TemplateEditor({
 						<div
 							className="bg-white ring-1 ring-slate-200 paper-sheet"
 							style={{
-								padding: "18mm 20mm",
+								position: "relative",
+								isolation: "isolate",
+								padding: `${draft.margins.topMm}mm ${draft.margins.rightMm}mm ${draft.margins.bottomMm}mm ${draft.margins.leftMm}mm`,
 								minHeight:
 									paperWidthMm *
 									PX_PER_MM *
@@ -541,6 +714,8 @@ export function TemplateEditor({
 							signatureColumns={signatureColumns}
 							onChange={(patch) => updateBlock(selectedBlock.id, patch)}
 							onDelete={() => deleteBlock(selectedBlock.id)}
+							onWrapAbsolute={() => wrapAbsolute(selectedBlock.id)}
+							onUnwrapAbsolute={() => unwrapAbsolute(selectedBlock.id)}
 							onEditorReady={(api) => {
 								editorApiRef.current = api;
 							}}
@@ -682,6 +857,8 @@ function BlockPreview({
 		marginTop: "marginTopMm" in block ? block.marginTopMm * PX_PER_MM : 0,
 		marginBottom:
 			"marginBottomMm" in block ? block.marginBottomMm * PX_PER_MM : 0,
+		marginLeft: "marginLeftMm" in block ? block.marginLeftMm * PX_PER_MM : 0,
+		marginRight: "marginRightMm" in block ? block.marginRightMm * PX_PER_MM : 0,
 	};
 	const columnById = (id: string | null) =>
 		columns.find((column) => column.id === id);
@@ -761,6 +938,111 @@ function BlockPreview({
 			);
 		case "separator":
 			return <hr style={marginStyle} className="border-slate-300" />;
+		case "table": {
+			const rows = block.rows;
+			if (rows.length === 0) return null;
+			const columnCount = Math.max(1, ...rows.map((row) => row.length));
+			const widths = block.columnWidthsMm;
+			const totalWidth = widths
+				.slice(0, columnCount)
+				.reduce((sum, width) => sum + width, 0);
+			const useWidths = widths.length >= columnCount && totalWidth > 0;
+			const cellStyle = (
+				isHeader: boolean,
+				rowIndex: number,
+			): React.CSSProperties => ({
+				border: `${block.borderWidthPt}pt solid ${block.borderColor ?? "#94a3b8"}`,
+				padding: block.cellPaddingPt * 1.333,
+				fontSize: block.fontSizePt * 1.333,
+				verticalAlign: "top",
+				fontWeight: isHeader ? 600 : 400,
+				background: isHeader
+					? (block.headerBackground ?? undefined)
+					: block.striped && rowIndex % 2 === 0
+						? "#f8fafc"
+						: undefined,
+			});
+			return (
+				<div style={{ ...marginStyle, textAlign: block.align }}>
+					<table style={{ borderCollapse: "collapse", width: "100%" }}>
+						{useWidths && (
+							<colgroup>
+								{Array.from({ length: columnCount }, (_, index) => (
+									<col
+										key={index}
+										style={{
+											width: `${(widths[index] / totalWidth) * 100}%`,
+										}}
+									/>
+								))}
+							</colgroup>
+						)}
+						<tbody>
+							{rows.map((row, rowIndex) => (
+								<tr key={rowIndex}>
+									{Array.from({ length: columnCount }, (_, colIndex) => (
+										<td
+											key={colIndex}
+											style={cellStyle(rowIndex === 0, rowIndex)}
+											dangerouslySetInnerHTML={{
+												__html: markdownHtml(
+													row[colIndex] ?? "",
+													columns,
+													record,
+												),
+											}}
+										/>
+									))}
+								</tr>
+							))}
+						</tbody>
+					</table>
+				</div>
+			);
+		}
+		case "image":
+			return (
+				<div style={{ ...marginStyle, textAlign: block.align }}>
+					{block.source ? (
+						<img
+							src={block.source}
+							alt="Obraz w szablonie"
+							style={{
+								display: "inline-block",
+								maxWidth: "100%",
+								width: block.widthMm * PX_PER_MM,
+								height:
+									!block.keepAspect && block.heightMm !== null
+										? block.heightMm * PX_PER_MM
+										: undefined,
+							}}
+						/>
+					) : (
+						<div
+							className="inline-flex items-center justify-center rounded border border-dashed border-slate-300 text-[11px] text-slate-400"
+							style={{ width: block.widthMm * PX_PER_MM, height: 48 }}
+						>
+							Wybierz obraz w inspektorze
+						</div>
+					)}
+				</div>
+			);
+		case "absolute":
+			return (
+				<div
+					style={{
+						position: "absolute",
+						left: block.xMm * PX_PER_MM,
+						top: block.yMm * PX_PER_MM,
+						width: "100%",
+						pointerEvents: "none",
+						// Warstwa: pod treścią (ujemny z-index) albo nad nią.
+						zIndex: block.layer === "above" ? 30 : -1,
+					}}
+				>
+					<BlockPreview block={block.child} columns={columns} record={record} />
+				</div>
+			);
 		case "columns2": {
 			const left = columnById(block.leftColumnId);
 			const right = columnById(block.rightColumnId);
@@ -788,7 +1070,11 @@ function BlockPreview({
 			);
 			return (
 				<div
-					style={{ ...marginStyle, fontSize: block.fontSizePt * 1.333 }}
+					style={{
+						...marginStyle,
+						fontSize: block.fontSizePt * 1.333,
+						textAlign: block.align,
+					}}
 					className="grid grid-cols-2 gap-4"
 				>
 					{renderSide(left, block.leftCaption)}
@@ -796,7 +1082,456 @@ function BlockPreview({
 				</div>
 			);
 		}
+		case "columns": {
+			const slots = block.columns.slice(0, MAX_COLUMNS_COUNT);
+			return (
+				<div
+					style={{
+						...marginStyle,
+						fontSize: block.fontSizePt * 1.333,
+						textAlign: block.align,
+						gap: block.gapMm * PX_PER_MM,
+						gridTemplateColumns: `repeat(${Math.max(1, slots.length)}, minmax(0, 1fr))`,
+					}}
+					className="grid"
+				>
+					{slots.map((slot, index) => {
+						const column = columnById(slot.columnId);
+						return (
+							<div key={index}>
+								{slot.caption && (
+									<div className="text-[11px] text-slate-500">
+										{slot.caption}
+									</div>
+								)}
+								{column?.colType === "signature" ? (
+									record?.signatures[column.id] ? (
+										<img
+											src={record.signatures[column.id].dataUrl}
+											alt="Podpis"
+											className="h-12 max-w-full object-contain"
+										/>
+									) : (
+										<div className="mt-4 border-b border-dotted border-slate-500" />
+									)
+								) : (
+									<div className="text-slate-900">
+										{column ? displayValue(column, record) || "…" : "…"}
+									</div>
+								)}
+							</div>
+						);
+					})}
+				</div>
+			);
+		}
 	}
+}
+
+/** Edytor bloku tabeli: siatka komórek, wymiary i style. */
+function TableBlockEditor({
+	block,
+	onChange,
+}: {
+	block: TableBlock;
+	onChange: (patch: Partial<TableBlock>) => void;
+}) {
+	const rows = block.rows.length > 0 ? block.rows : [[""]];
+	const columnCount = Math.max(1, ...rows.map((row) => row.length));
+	const [widthsRaw, setWidthsRaw] = useState<string[]>([]);
+
+	useEffect(() => {
+		setWidthsRaw(
+			Array.from({ length: columnCount }, (_, index) => {
+				const width = block.columnWidthsMm[index];
+				return width ? String(width) : "";
+			}),
+		);
+		// Szerokości lokalne resetujemy tylko przy zmianie bloku lub liczby kolumn.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [block.id, columnCount]);
+
+	const normalize = (row: string[]) =>
+		Array.from({ length: columnCount }, (_, index) => row[index] ?? "");
+
+	function setCell(rowIndex: number, columnIndex: number, value: string) {
+		onChange({
+			rows: rows.map((row, r) =>
+				normalize(row).map((cell, c) =>
+					r === rowIndex && c === columnIndex ? value : cell,
+				),
+			),
+		});
+	}
+
+	function setWidth(columnIndex: number, raw: string) {
+		const next = Array.from({ length: columnCount }, (_, index) =>
+			index === columnIndex ? raw : (widthsRaw[index] ?? ""),
+		);
+		setWidthsRaw(next);
+		const numbers = next.map((value) => Number(value));
+		// Backend respektuje szerokości tylko gdy podano wszystkie kolumny.
+		onChange({
+			columnWidthsMm: numbers.every((value) => value > 0) ? numbers : [],
+		});
+	}
+
+	function addColumn() {
+		onChange({ rows: rows.map((row) => [...normalize(row), ""]) });
+	}
+
+	function removeColumn() {
+		if (columnCount <= 1) return;
+		onChange({ rows: rows.map((row) => normalize(row).slice(0, -1)) });
+	}
+
+	function addRow() {
+		onChange({
+			rows: [...rows.map(normalize), Array(columnCount).fill("")],
+		});
+	}
+
+	function removeRow() {
+		if (rows.length <= 1) return;
+		onChange({ rows: rows.slice(0, -1) });
+	}
+
+	const gridStyle = {
+		gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`,
+	};
+
+	return (
+		<>
+			<div>
+				<span className="label">Komórki (1. wiersz = nagłówek)</span>
+				<div className="grid gap-1" style={gridStyle}>
+					{rows.map((row, rowIndex) =>
+						Array.from({ length: columnCount }, (_, columnIndex) => (
+							<input
+								key={`${rowIndex}-${columnIndex}`}
+								className={`field !px-1 !py-0.5 text-xs ${rowIndex === 0 ? "font-semibold" : ""}`}
+								value={row[columnIndex] ?? ""}
+								placeholder={
+									rowIndex === 0 ? `Nagłówek ${columnIndex + 1}` : undefined
+								}
+								title={
+									rowIndex === 0
+										? "Nagłówek"
+										: `Wiersz ${rowIndex}, kolumna ${columnIndex + 1}`
+								}
+								onChange={(event) =>
+									setCell(rowIndex, columnIndex, event.target.value)
+								}
+							/>
+						)),
+					)}
+				</div>
+				<div className="mt-1 flex flex-wrap gap-1">
+					<button
+						className="btn-secondary !px-2 !py-0.5 text-xs"
+						onClick={addColumn}
+					>
+						+ kolumna
+					</button>
+					<button
+						className="btn-secondary !px-2 !py-0.5 text-xs"
+						onClick={removeColumn}
+						disabled={columnCount <= 1}
+					>
+						- kolumna
+					</button>
+					<button
+						className="btn-secondary !px-2 !py-0.5 text-xs"
+						onClick={addRow}
+					>
+						+ wiersz
+					</button>
+					<button
+						className="btn-secondary !px-2 !py-0.5 text-xs"
+						onClick={removeRow}
+						disabled={rows.length <= 1}
+					>
+						- wiersz
+					</button>
+				</div>
+			</div>
+
+			<div>
+				<span className="label">Szerokości kolumn (mm, puste = równe)</span>
+				<div className="grid gap-1" style={gridStyle}>
+					{Array.from({ length: columnCount }, (_, index) => (
+						<input
+							key={index}
+							className="field !px-1 !py-0.5 text-xs"
+							type="number"
+							min={0}
+							step={1}
+							placeholder="auto"
+							value={widthsRaw[index] ?? ""}
+							onChange={(event) => setWidth(index, event.target.value)}
+						/>
+					))}
+				</div>
+			</div>
+
+			<div>
+				<span className="label">Tło nagłówka</span>
+				<div className="flex items-center gap-2">
+					<input
+						type="color"
+						className="h-8 w-12 cursor-pointer rounded border border-slate-200 bg-white"
+						value={block.headerBackground ?? "#ffffff"}
+						onChange={(event) =>
+							onChange({ headerBackground: event.target.value })
+						}
+					/>
+					<button
+						className="btn-secondary !px-2 !py-0.5 text-xs"
+						onClick={() => onChange({ headerBackground: null })}
+					>
+						Wyczyść
+					</button>
+				</div>
+			</div>
+
+			<div>
+				<span className="label">Kolor obramowania</span>
+				<div className="flex items-center gap-2">
+					<input
+						type="color"
+						className="h-8 w-12 cursor-pointer rounded border border-slate-200 bg-white"
+						value={block.borderColor ?? "#94a3b8"}
+						onChange={(event) => onChange({ borderColor: event.target.value })}
+					/>
+					<button
+						className="btn-secondary !px-2 !py-0.5 text-xs"
+						onClick={() => onChange({ borderColor: null })}
+					>
+						Domyślny
+					</button>
+				</div>
+			</div>
+
+			<div className="grid grid-cols-2 gap-2">
+				<NumberField
+					label="Grubość (pt)"
+					value={block.borderWidthPt}
+					min={0}
+					max={8}
+					step={0.5}
+					onChange={(value) => onChange({ borderWidthPt: value })}
+				/>
+				<NumberField
+					label="Padding (pt)"
+					value={block.cellPaddingPt}
+					min={0}
+					max={30}
+					step={1}
+					onChange={(value) => onChange({ cellPaddingPt: value })}
+				/>
+			</div>
+
+			<NumberField
+				label="Rozmiar fontu (pt)"
+				value={block.fontSizePt}
+				min={6}
+				max={48}
+				step={0.5}
+				onChange={(value) => onChange({ fontSizePt: value })}
+			/>
+
+			<label className="flex items-center gap-2 text-sm text-slate-700">
+				<input
+					type="checkbox"
+					checked={block.striped}
+					onChange={(event) => onChange({ striped: event.target.checked })}
+				/>
+				Paskowanie wierszy
+			</label>
+		</>
+	);
+}
+
+/** Edytor bloku obrazu: wybór pliku przez systemowy dialog i podstawowe wymiary. */
+function ImageBlockEditor({
+	block,
+	onChange,
+}: {
+	block: ImageBlock;
+	onChange: (patch: Partial<ImageBlock>) => void;
+}) {
+	const [error, setError] = useState<string | null>(null);
+
+	async function chooseImage() {
+		setError(null);
+		try {
+			const selected = await open({
+				multiple: false,
+				directory: false,
+				filters: [{ name: "Obrazy", extensions: ["png", "jpg", "jpeg"] }],
+			});
+			if (typeof selected !== "string") return;
+			const dataUrl = await api.readImageDataUrl(selected);
+			onChange({ source: dataUrl });
+		} catch (err) {
+			setError(String(err));
+		}
+	}
+
+	return (
+		<>
+			<button className="btn-secondary" onClick={chooseImage}>
+				<ImageIcon className="h-4 w-4" /> Wybierz obraz…
+			</button>
+			{error && <p className="text-xs text-red-600">{error}</p>}
+			{block.source ? (
+				<img
+					src={block.source}
+					alt="Podgląd obrazu"
+					className="max-h-32 w-auto max-w-full self-start rounded border border-slate-200 object-contain"
+				/>
+			) : (
+				<p className="text-xs text-slate-500">
+					Nie wybrano obrazu (PNG/JPEG, do 5 MB).
+				</p>
+			)}
+			<div className="grid grid-cols-2 gap-2">
+				<NumberField
+					label="Szerokość (mm)"
+					value={block.widthMm}
+					min={5}
+					max={200}
+					step={1}
+					onChange={(value) => onChange({ widthMm: value })}
+				/>
+				<div>
+					<span className="label">Wysokość (mm)</span>
+					<input
+						className="field"
+						type="number"
+						min={5}
+						max={300}
+						step={1}
+						placeholder="auto"
+						value={block.heightMm ?? ""}
+						onChange={(event) =>
+							onChange({
+								heightMm:
+									event.target.value === "" ? null : Number(event.target.value),
+							})
+						}
+					/>
+				</div>
+			</div>
+			<label className="flex items-center gap-2 text-sm text-slate-700">
+				<input
+					type="checkbox"
+					checked={block.keepAspect}
+					onChange={(event) => onChange({ keepAspect: event.target.checked })}
+				/>
+				Zachowaj proporcje
+			</label>
+		</>
+	);
+}
+
+/** Edytor układu N kolumn: lista slotów, odstęp i rozmiar fontu. */
+function ColumnsBlockEditor({
+	block,
+	columns,
+	onChange,
+}: {
+	block: ColumnsBlock;
+	columns: Column[];
+	onChange: (patch: Partial<ColumnsBlock>) => void;
+}) {
+	const slots = block.columns;
+
+	function updateSlot(index: number, patch: Partial<ColumnSlot>) {
+		onChange({
+			columns: slots.map((slot, i) =>
+				i === index ? { ...slot, ...patch } : slot,
+			),
+		});
+	}
+
+	function removeSlot(index: number) {
+		if (slots.length <= 1) return;
+		onChange({ columns: slots.filter((_, i) => i !== index) });
+	}
+
+	function addSlot() {
+		if (slots.length >= MAX_COLUMNS_COUNT) return;
+		onChange({ columns: [...slots, { columnId: null, caption: "" }] });
+	}
+
+	return (
+		<>
+			<div>
+				<span className="label">
+					Kolumny ({slots.length}/{MAX_COLUMNS_COUNT})
+				</span>
+				<div className="flex flex-col gap-2">
+					{slots.map((slot, index) => (
+						<div key={index} className="rounded-md border border-slate-200 p-2">
+							<div className="mb-1 flex items-center justify-between">
+								<span className="text-xs font-medium text-slate-500">
+									Kolumna {index + 1}
+								</span>
+								<button
+									className="btn-ghost !p-1 text-red-600 hover:bg-red-50"
+									onClick={() => removeSlot(index)}
+									disabled={slots.length <= 1}
+									aria-label={`Usuń kolumnę ${index + 1}`}
+								>
+									<Trash2 className="h-3.5 w-3.5" />
+								</button>
+							</div>
+							<div className="flex flex-col gap-2">
+								<ColumnSelect
+									label="Kolumna"
+									columns={columns}
+									value={slot.columnId}
+									onChange={(value) => updateSlot(index, { columnId: value })}
+								/>
+								<TextField
+									label="Podpis"
+									value={slot.caption}
+									onChange={(value) => updateSlot(index, { caption: value })}
+									placeholder="np. Data wydania"
+								/>
+							</div>
+						</div>
+					))}
+				</div>
+				<button
+					className="btn-secondary mt-2 w-full justify-center"
+					onClick={addSlot}
+					disabled={slots.length >= MAX_COLUMNS_COUNT}
+				>
+					<Plus className="h-4 w-4" /> Dodaj kolumnę
+				</button>
+			</div>
+			<div className="grid grid-cols-2 gap-2">
+				<NumberField
+					label="Odstęp (mm)"
+					value={block.gapMm}
+					min={0}
+					max={60}
+					step={1}
+					onChange={(value) => onChange({ gapMm: value })}
+				/>
+				<NumberField
+					label="Rozmiar fontu (pt)"
+					value={block.fontSizePt}
+					min={6}
+					max={36}
+					step={0.5}
+					onChange={(value) => onChange({ fontSizePt: value })}
+				/>
+			</div>
+		</>
+	);
 }
 
 function Inspector({
@@ -805,29 +1540,38 @@ function Inspector({
 	signatureColumns,
 	onChange,
 	onDelete,
+	onWrapAbsolute,
+	onUnwrapAbsolute,
 	onEditorReady,
+	embedded = false,
 }: {
 	block: Block;
 	columns: Column[];
 	signatureColumns: Column[];
 	onChange: (patch: Partial<Block>) => void;
 	onDelete: () => void;
+	onWrapAbsolute?: () => void;
+	onUnwrapAbsolute?: () => void;
 	onEditorReady: (api: MarkdownEditorApi) => void;
+	/** Właściwości bloku zagnieżdżonego (bez nagłówka i akcji usuwania). */
+	embedded?: boolean;
 }) {
 	return (
 		<div className="flex flex-col gap-3">
-			<div className="flex items-center justify-between">
-				<span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
-					{KIND_META[block.kind].label}
-				</span>
-				<button
-					className="btn-ghost !p-1 text-red-600 hover:bg-red-50"
-					onClick={onDelete}
-					aria-label="Usuń blok"
-				>
-					<Trash2 className="h-4 w-4" />
-				</button>
-			</div>
+			{!embedded && (
+				<div className="flex items-center justify-between">
+					<span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+						{KIND_META[block.kind].label}
+					</span>
+					<button
+						className="btn-ghost !p-1 text-red-600 hover:bg-red-50"
+						onClick={onDelete}
+						aria-label="Usuń blok"
+					>
+						<Trash2 className="h-4 w-4" />
+					</button>
+				</div>
+			)}
 
 			{block.kind === "markdown" && (
 				<RichMarkdownEditor
@@ -933,27 +1677,102 @@ function Inspector({
 				</>
 			)}
 
+			{block.kind === "columns" && (
+				<ColumnsBlockEditor
+					block={block}
+					columns={columns}
+					onChange={onChange}
+				/>
+			)}
+
+			{block.kind === "table" && (
+				<TableBlockEditor block={block} onChange={onChange} />
+			)}
+
+			{block.kind === "image" && (
+				<ImageBlockEditor block={block} onChange={onChange} />
+			)}
+
+			{block.kind === "absolute" && (
+				<>
+					<div className="grid grid-cols-2 gap-2">
+						<NumberField
+							label="X (mm)"
+							value={block.xMm}
+							min={-500}
+							max={500}
+							step={1}
+							onChange={(value) => onChange({ xMm: value })}
+						/>
+						<NumberField
+							label="Y (mm)"
+							value={block.yMm}
+							min={-500}
+							max={500}
+							step={1}
+							onChange={(value) => onChange({ yMm: value })}
+						/>
+					</div>
+					<div>
+						<span className="label">Warstwa</span>
+						<select
+							className="field"
+							value={block.layer}
+							onChange={(event) =>
+								onChange({ layer: event.target.value as Layer })
+							}
+						>
+							<option value="above">Nad tekstem</option>
+							<option value="below">Pod tekstem</option>
+						</select>
+					</div>
+					<button className="btn-secondary" onClick={onUnwrapAbsolute}>
+						Przywróć do przepływu
+					</button>
+					<div className="rounded-md border border-slate-200 bg-slate-50 p-2">
+						<p className="label">Zawartość elementu</p>
+						<Inspector
+							embedded
+							block={block.child}
+							columns={columns}
+							signatureColumns={signatureColumns}
+							onChange={(patch) =>
+								onChange({
+									child: { ...block.child, ...patch } as Block,
+								})
+							}
+							onDelete={() => undefined}
+							onEditorReady={onEditorReady}
+						/>
+					</div>
+				</>
+			)}
+
 			{"align" in block && (
 				<div>
 					<span className="label">Wyrównanie</span>
 					<div className="flex gap-1">
-						{(["left", "center", "right"] as Align[]).map((align) => (
-							<button
-								key={align}
-								className={`flex-1 rounded-md border px-2 py-1 text-xs ${
-									block.align === align
-										? "border-slate-500 bg-slate-900 text-white"
-										: "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-								}`}
-								onClick={() => onChange({ align })}
-							>
-								{align === "left"
-									? "Lewo"
-									: align === "center"
-										? "Środek"
-										: "Prawo"}
-							</button>
-						))}
+						{(["left", "center", "right", "justify"] as Align[]).map(
+							(align) => (
+								<button
+									key={align}
+									className={`flex-1 rounded-md border px-2 py-1 text-xs ${
+										block.align === align
+											? "border-slate-500 bg-slate-900 text-white"
+											: "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+									}`}
+									onClick={() => onChange({ align })}
+								>
+									{align === "left"
+										? "Lewo"
+										: align === "center"
+											? "Środek"
+											: align === "right"
+												? "Prawo"
+												: "Justuj"}
+								</button>
+							),
+						)}
 					</div>
 				</div>
 			)}
@@ -976,7 +1795,33 @@ function Inspector({
 						step={1}
 						onChange={(value) => onChange({ marginBottomMm: value })}
 					/>
+					{"marginLeftMm" in block && (
+						<>
+							<NumberField
+								label="Margines lewy (mm)"
+								value={block.marginLeftMm}
+								min={0}
+								max={80}
+								step={1}
+								onChange={(value) => onChange({ marginLeftMm: value })}
+							/>
+							<NumberField
+								label="Margines prawy (mm)"
+								value={block.marginRightMm}
+								min={0}
+								max={80}
+								step={1}
+								onChange={(value) => onChange({ marginRightMm: value })}
+							/>
+						</>
+					)}
 				</div>
+			)}
+
+			{!embedded && block.kind !== "absolute" && onWrapAbsolute && (
+				<button className="btn-secondary" onClick={onWrapAbsolute}>
+					Pozycjonuj absolutnie
+				</button>
 			)}
 		</div>
 	);

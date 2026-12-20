@@ -12,7 +12,9 @@ use typst_as_lib::TypstEngine;
 use typst_layout::PagedDocument;
 
 use crate::db::Db;
-use crate::models::{display_value, Align, Block, Column, ColumnType, Layer, PageSize, Template};
+use crate::models::{
+    display_value, Align, Block, Column, ColumnType, Layer, PageMargins, PageSize, Template,
+};
 
 static FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
 static FONT_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSans-Bold.ttf");
@@ -584,15 +586,42 @@ fn align_wrap(align: Align, body: &str) -> String {
         Align::Left => "left",
         Align::Center => "center",
         Align::Right => "right",
+        // Justowanie w Typst ustawia się regułą akapitu, nie przez #align.
+        Align::Justify => {
+            return format!("#[\n#set par(justify: true)\n#align(left)[\n{body}\n]\n]")
+        }
     };
     format!("#align({align_name})[\n{body}\n]")
 }
 
-fn pad_wrap(top_mm: f64, bottom_mm: f64, body: &str) -> String {
+fn pad_wrap(top_mm: f64, bottom_mm: f64, left_mm: f64, right_mm: f64, body: &str) -> String {
     format!(
-        "#pad(top: {}, bottom: {})[\n{body}\n]",
+        "#pad(top: {}, bottom: {}, left: {}, right: {})[\n{body}\n]",
         mm(top_mm),
-        mm(bottom_mm)
+        mm(bottom_mm),
+        mm(left_mm),
+        mm(right_mm)
+    )
+}
+
+/// Argumenty marginesów strony dla `#set page(margin: ...)`.
+fn page_margin_typst(margins: &PageMargins) -> String {
+    format!(
+        "(top: {}, bottom: {}, left: {}, right: {})",
+        mm(clamp_num(margins.top_mm, 0.0, 100.0, 18.0)),
+        mm(clamp_num(margins.bottom_mm, 0.0, 100.0, 18.0)),
+        mm(clamp_num(margins.left_mm, 0.0, 100.0, 20.0)),
+        mm(clamp_num(margins.right_mm, 0.0, 100.0, 20.0)),
+    )
+}
+
+/// Marginesy bloku (góra/dół/lewo/prawo) ograniczone do bezpiecznego zakresu.
+fn block_margins(top_mm: f64, bottom_mm: f64, left_mm: f64, right_mm: f64) -> (f64, f64, f64, f64) {
+    (
+        clamp_num(top_mm, 0.0, 80.0, 0.0),
+        clamp_num(bottom_mm, 0.0, 80.0, 0.0),
+        clamp_num(left_mm, 0.0, 80.0, 0.0),
+        clamp_num(right_mm, 0.0, 80.0, 0.0),
     )
 }
 
@@ -680,6 +709,8 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
             align,
             margin_top_mm,
             margin_bottom_mm,
+            margin_left_mm,
+            margin_right_mm,
             font_size_pt,
             color,
             line_height,
@@ -701,11 +732,13 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
                 let leading = 0.65 * clamp_num(*line_height, 0.6, 2.5, 1.0);
                 format!("#text({args})[\n#set par(leading: {leading:.2}em)\n{body}\n]")
             };
-            pad_wrap(
-                clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                &align_wrap(*align, &body),
-            )
+            let (top, bottom, left, right) = block_margins(
+                *margin_top_mm,
+                *margin_bottom_mm,
+                *margin_left_mm,
+                *margin_right_mm,
+            );
+            pad_wrap(top, bottom, left, right, &align_wrap(*align, &body))
         }
         Block::Variable {
             column_id,
@@ -713,6 +746,8 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
             align,
             margin_top_mm,
             margin_bottom_mm,
+            margin_left_mm,
+            margin_right_mm,
             font_size_pt,
             ..
         } => {
@@ -723,11 +758,13 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
                 .map(|col| display_value(col, ctx.values))
                 .unwrap_or_default();
             let body = variable_body(label, &value, font);
-            pad_wrap(
-                clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                &align_wrap(*align, &body),
-            )
+            let (top, bottom, left, right) = block_margins(
+                *margin_top_mm,
+                *margin_bottom_mm,
+                *margin_left_mm,
+                *margin_right_mm,
+            );
+            pad_wrap(top, bottom, left, right, &align_wrap(*align, &body))
         }
         Block::Signature {
             column_id,
@@ -735,6 +772,8 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
             align,
             margin_top_mm,
             margin_bottom_mm,
+            margin_left_mm,
+            margin_right_mm,
             width_mm,
             ..
         } => {
@@ -743,11 +782,13 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
                 .and_then(|id| ctx.columns_by_id.get(id).copied());
             let width = clamp_num(*width_mm, 15.0, 160.0, 70.0);
             let visual = render_signature_visual(column, caption, width, &mut ctx, 9.0);
-            pad_wrap(
-                clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                &align_wrap(*align, &visual),
-            )
+            let (top, bottom, left, right) = block_margins(
+                *margin_top_mm,
+                *margin_bottom_mm,
+                *margin_left_mm,
+                *margin_right_mm,
+            );
+            pad_wrap(top, bottom, left, right, &align_wrap(*align, &visual))
         }
         Block::Spacer { height_mm, .. } => {
             format!("#v({})", mm(clamp_num(*height_mm, 0.0, 250.0, 10.0)))
@@ -761,6 +802,8 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
             pad_wrap(
                 clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
                 clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                0.0,
+                0.0,
                 &align_wrap(Align::Left, line),
             )
         }
@@ -771,7 +814,10 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
             right_caption,
             margin_top_mm,
             margin_bottom_mm,
+            margin_left_mm,
+            margin_right_mm,
             font_size_pt,
+            align,
             ..
         } => {
             let font = clamp_num(*font_size_pt, 6.0, 36.0, 11.0);
@@ -794,11 +840,63 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
             let body = format!(
                 "#grid(columns: (1fr, 1fr), column-gutter: 12mm,\n[\n{left}\n],\n[\n{right}\n]\n)"
             );
-            pad_wrap(
-                clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                &body,
-            )
+            let (top, bottom, pad_left, pad_right) = block_margins(
+                *margin_top_mm,
+                *margin_bottom_mm,
+                *margin_left_mm,
+                *margin_right_mm,
+            );
+            pad_wrap(top, bottom, pad_left, pad_right, &align_wrap(*align, &body))
+        }
+        Block::Columns {
+            columns,
+            margin_top_mm,
+            margin_bottom_mm,
+            margin_left_mm,
+            margin_right_mm,
+            font_size_pt,
+            gap_mm,
+            align,
+            ..
+        } => {
+            // Limit bezpieczeństwa: maksymalnie 12 kolumn, nadmiar obcinamy.
+            let slots: Vec<_> = columns.iter().take(12).collect();
+            if slots.is_empty() {
+                String::new()
+            } else {
+                let font = clamp_num(*font_size_pt, 6.0, 36.0, 11.0);
+                let mut cells: Vec<String> = Vec::with_capacity(slots.len());
+                for slot in slots {
+                    let column = slot
+                        .column_id
+                        .as_deref()
+                        .and_then(|id| ctx.columns_by_id.get(id).copied());
+                    let content = match column {
+                        Some(column) => {
+                            render_two_col_side(Some(column), &slot.caption, font, &mut ctx)
+                        }
+                        None if !slot.caption.trim().is_empty() => format!(
+                            "#text(size: 8.5pt, fill: luma(90))[#{}]",
+                            typst_string(slot.caption.trim())
+                        ),
+                        None => String::new(),
+                    };
+                    cells.push(format!("[\n{content}\n]"));
+                }
+                let column_spec = vec!["1fr"; cells.len()].join(", ");
+                let gutter = mm(clamp_num(*gap_mm, 0.0, 60.0, 12.0));
+                let body = format!(
+                    "#grid(columns: ({column_spec}), column-gutter: {gutter},\n{}\n)",
+                    cells.join(",\n")
+                );
+                let (top, bottom, left, right) = block_margins(
+                    *margin_top_mm,
+                    *margin_bottom_mm,
+                    *margin_left_mm,
+                    *margin_right_mm,
+                );
+                pad_wrap(top, bottom, left, right, &align_wrap(*align, &body))
+            }
         }
         Block::Table {
             rows,
@@ -812,6 +910,8 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
             align,
             margin_top_mm,
             margin_bottom_mm,
+            margin_left_mm,
+            margin_right_mm,
             ..
         } => {
             let inline_ctx = InlineContext {
@@ -832,11 +932,13 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
             if table.is_empty() {
                 String::new()
             } else {
-                pad_wrap(
-                    clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                    clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                    &align_wrap(*align, &table),
-                )
+                let (top, bottom, left, right) = block_margins(
+                    *margin_top_mm,
+                    *margin_bottom_mm,
+                    *margin_left_mm,
+                    *margin_right_mm,
+                );
+                pad_wrap(top, bottom, left, right, &align_wrap(*align, &table))
             }
         }
         Block::Image {
@@ -847,14 +949,18 @@ fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
             align,
             margin_top_mm,
             margin_bottom_mm,
+            margin_left_mm,
+            margin_right_mm,
             ..
         } => {
             let image = render_image(source, *width_mm, *height_mm, *keep_aspect, ctx);
-            pad_wrap(
-                clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                &align_wrap(*align, &image),
-            )
+            let (top, bottom, left, right) = block_margins(
+                *margin_top_mm,
+                *margin_bottom_mm,
+                *margin_left_mm,
+                *margin_right_mm,
+            );
+            pad_wrap(top, bottom, left, right, &align_wrap(*align, &image))
         }
         Block::Absolute {
             x_mm, y_mm, child, ..
@@ -899,8 +1005,9 @@ fn render_pdf_pages(
         PageSize::A4 => "a4",
         PageSize::A5 => "a5",
     };
+    let page_margins = page_margin_typst(&template.margins);
     let mut source = format!(
-        "#import sys: inputs\n#set page(paper: \"{paper}\", margin: (x: 20mm, y: 18mm))\n#set text(font: \"Noto Sans\", size: 11pt, lang: \"pl\")\n#set par(leading: 0.65em, spacing: 0.85em)\n#set list(indent: 4mm, body-indent: 2mm)\n\n"
+        "#import sys: inputs\n#set page(paper: \"{paper}\", margin: {page_margins})\n#set text(font: \"Noto Sans\", size: 11pt, lang: \"pl\")\n#set par(leading: 0.65em, spacing: 0.85em)\n#set list(indent: 4mm, body-indent: 2mm)\n\n"
     );
 
     for (page_index, page) in pages.iter().enumerate() {
@@ -1004,7 +1111,7 @@ pub fn render_record_pdf(db: &Db, record_id: &str, template_id: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{default_columns, Align, Block, Layer, PageSize, Template};
+    use crate::models::{default_columns, Align, Block, ColumnSlot, Layer, PageSize, Template};
     use serde_json::json;
 
     fn sample_signature_png() -> Vec<u8> {
@@ -1046,6 +1153,8 @@ mod tests {
                     align: Align::Center,
                     margin_top_mm: 0.0,
                     margin_bottom_mm: 2.0,
+                    margin_left_mm: 0.0,
+                    margin_right_mm: 0.0,
                     font_size_pt: 15.0,
                     color: None,
                     line_height: 1.0,
@@ -1060,6 +1169,8 @@ mod tests {
                     align: Align::Left,
                     margin_top_mm: 0.0,
                     margin_bottom_mm: 0.0,
+                    margin_left_mm: 0.0,
+                    margin_right_mm: 0.0,
                     font_size_pt: 12.0,
                     color: Some("#1d4ed8".into()),
                     line_height: 1.25,
@@ -1071,6 +1182,8 @@ mod tests {
                     align: Align::Left,
                     margin_top_mm: 0.0,
                     margin_bottom_mm: 0.0,
+                    margin_left_mm: 0.0,
+                    margin_right_mm: 0.0,
                     font_size_pt: 11.0,
                 },
                 Block::Separator {
@@ -1086,9 +1199,13 @@ mod tests {
                     right_caption: "Podpis odbiorcy".into(),
                     margin_top_mm: 0.0,
                     margin_bottom_mm: 0.0,
+                    margin_left_mm: 0.0,
+                    margin_right_mm: 0.0,
                     font_size_pt: 11.0,
+                    align: Align::Left,
                 },
             ],
+            margins: PageMargins::default(),
             updated_at: String::new(),
         }
     }
@@ -1144,6 +1261,8 @@ mod tests {
                 align: Align::Left,
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 0.0,
+                margin_left_mm: 0.0,
+                margin_right_mm: 0.0,
                 font_size_pt: 11.0,
                 color: None,
                 line_height: 1.0,
@@ -1155,6 +1274,8 @@ mod tests {
                 align: Align::Right,
                 margin_top_mm: 4.0,
                 margin_bottom_mm: 0.0,
+                margin_left_mm: 0.0,
+                margin_right_mm: 0.0,
                 width_mm: 60.0,
             },
         ];
@@ -1255,6 +1376,8 @@ mod tests {
             align: Align::Left,
             margin_top_mm: 0.0,
             margin_bottom_mm: 0.0,
+            margin_left_mm: 0.0,
+            margin_right_mm: 0.0,
             font_size_pt: 11.0,
             color: Some("#111827".into()),
             line_height: 1.25,
@@ -1312,6 +1435,8 @@ mod tests {
             align: Align::Left,
             margin_top_mm: 0.0,
             margin_bottom_mm: 0.0,
+            margin_left_mm: 0.0,
+            margin_right_mm: 0.0,
             font_size_pt: 11.0,
         }];
         let pdf = render_pdf(
@@ -1344,6 +1469,8 @@ mod tests {
             align: Align::Center,
             margin_top_mm: 2.0,
             margin_bottom_mm: 2.0,
+            margin_left_mm: 0.0,
+            margin_right_mm: 0.0,
         }];
         let pdf = render_pdf(
             &template,
@@ -1372,6 +1499,8 @@ mod tests {
             align: Align::Center,
             margin_top_mm: 0.0,
             margin_bottom_mm: 2.0,
+            margin_left_mm: 0.0,
+            margin_right_mm: 0.0,
         }];
         let pdf = render_pdf(
             &template,
@@ -1393,6 +1522,8 @@ mod tests {
             align: Align::Left,
             margin_top_mm: 0.0,
             margin_bottom_mm: 0.0,
+            margin_left_mm: 0.0,
+            margin_right_mm: 0.0,
         }];
         let pdf = render_pdf(
             &template,
@@ -1413,6 +1544,8 @@ mod tests {
                 align: Align::Left,
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 0.0,
+                margin_left_mm: 0.0,
+                margin_right_mm: 0.0,
                 font_size_pt: 11.0,
                 color: None,
                 line_height: 1.0,
@@ -1433,6 +1566,8 @@ mod tests {
                 align: Align::Left,
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 0.0,
+                margin_left_mm: 0.0,
+                margin_right_mm: 0.0,
                 font_size_pt: 11.0,
                 color: None,
                 line_height: 1.0,
@@ -1454,6 +1589,138 @@ mod tests {
         .expect("PDF z elementami Absolute");
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(pdf.len() > 3_000);
+    }
+
+    #[test]
+    fn pdf_columns_block_with_three_and_five_columns() {
+        let ids = ["imie", "nazwisko", "ile", "kiedy", "podpis"];
+        for count in [3usize, 5] {
+            let mut template = sample_template();
+            template.blocks = vec![Block::Columns {
+                id: "kolumny".into(),
+                columns: (0..count)
+                    .map(|index| ColumnSlot {
+                        column_id: Some(ids[index].to_string()),
+                        caption: format!("Kolumna {}", index + 1),
+                    })
+                    .collect(),
+                margin_top_mm: 2.0,
+                margin_bottom_mm: 0.0,
+                margin_left_mm: 0.0,
+                margin_right_mm: 0.0,
+                font_size_pt: 10.0,
+                gap_mm: 4.0,
+                align: Align::Left,
+            }];
+            let mut signatures = HashMap::new();
+            signatures.insert("podpis".to_string(), sample_signature_png());
+            let pdf = render_pdf(&template, &default_columns(), &sample_values(), &signatures)
+                .unwrap_or_else(|err| panic!("PDF {count} kolumn: {err}"));
+            assert!(pdf.starts_with(b"%PDF-"));
+            assert!(
+                pdf.len() > 3_000,
+                "PDF {count} kolumn nie powinien być pusty (rozmiar: {})",
+                pdf.len()
+            );
+        }
+    }
+
+    #[test]
+    fn pdf_justified_paragraph() {
+        let out = align_wrap(Align::Justify, "Treść akapitu");
+        assert!(out.contains("#set par(justify: true)"), "{out}");
+        assert!(out.contains("#align(left)"), "{out}");
+
+        let mut template = sample_template();
+        template.blocks = vec![Block::Markdown {
+            id: "justowany".into(),
+            text: "Żółć gęślą jaźń. Łódź ćma źdźbło. ".repeat(12),
+            align: Align::Justify,
+            margin_top_mm: 0.0,
+            margin_bottom_mm: 0.0,
+            margin_left_mm: 0.0,
+            margin_right_mm: 0.0,
+            font_size_pt: 11.0,
+            color: None,
+            line_height: 1.2,
+        }];
+        let pdf = render_pdf(
+            &template,
+            &default_columns(),
+            &sample_values(),
+            &HashMap::new(),
+        )
+        .expect("PDF z justowanym akapitem");
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(pdf.len() > 3_000);
+    }
+
+    #[test]
+    fn pdf_custom_page_margins_and_block_indent() {
+        let margins = PageMargins {
+            top_mm: 10.0,
+            bottom_mm: 12.0,
+            left_mm: 5.0,
+            right_mm: 7.0,
+        };
+        let page_margins = page_margin_typst(&margins);
+        assert!(page_margins.contains("top: 10.00mm"), "{page_margins}");
+        assert!(page_margins.contains("bottom: 12.00mm"), "{page_margins}");
+        assert!(page_margins.contains("left: 5.00mm"), "{page_margins}");
+        assert!(page_margins.contains("right: 7.00mm"), "{page_margins}");
+
+        let pad = pad_wrap(1.0, 2.0, 8.0, 4.0, "Treść");
+        assert!(pad.contains("left: 8.00mm"), "{pad}");
+        assert!(pad.contains("right: 4.00mm"), "{pad}");
+
+        let mut template = sample_template();
+        template.margins = margins;
+        template.blocks = vec![Block::Markdown {
+            id: "wciecie".into(),
+            text: "Akapit z wcięciem poziomym oraz polskimi znakami: Żółć Gęślą Jaźń.".into(),
+            align: Align::Justify,
+            margin_top_mm: 1.0,
+            margin_bottom_mm: 1.0,
+            margin_left_mm: 8.0,
+            margin_right_mm: 4.0,
+            font_size_pt: 11.0,
+            color: None,
+            line_height: 1.0,
+        }];
+        let pdf = render_pdf(
+            &template,
+            &default_columns(),
+            &sample_values(),
+            &HashMap::new(),
+        )
+        .expect("PDF z niestandardowymi marginesami");
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(pdf.len() > 3_000);
+    }
+
+    #[test]
+    fn columns_block_json_uses_defaults() {
+        let block: Block =
+            serde_json::from_value(json!({ "kind": "columns", "id": "c1" })).unwrap();
+        match block {
+            Block::Columns {
+                columns,
+                margin_top_mm,
+                margin_bottom_mm,
+                font_size_pt,
+                gap_mm,
+                align,
+                ..
+            } => {
+                assert!(columns.is_empty());
+                assert_eq!(margin_top_mm, 0.0);
+                assert_eq!(margin_bottom_mm, 0.0);
+                assert_eq!(font_size_pt, 11.0);
+                assert_eq!(gap_mm, 12.0);
+                assert_eq!(align, Align::Left);
+            }
+            other => panic!("oczekiwano columns, jest: {other:?}"),
+        }
     }
 
     #[test]

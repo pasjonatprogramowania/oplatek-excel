@@ -96,4 +96,6 @@ export const api = {
 		invoke<ImportSummary>("import_apply", { path, mappings }),
 	generatePdf: (recordId: string | null, templateId: string, path: string) =>
 		invoke<ExportSummary>("generate_pdf", { recordId, templateId, path }),
+	readImageDataUrl: (path: string) =>
+		invoke<string>("read_image_data_url", { path }),
 };

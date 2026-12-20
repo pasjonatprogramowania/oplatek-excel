@@ -93,6 +93,7 @@ pub enum Align {
     Left,
     Center,
     Right,
+    Justify,
 }
 
 /// Warstwa elementu swobodnie pozycjonowanego względem treści strony.
@@ -138,6 +139,61 @@ fn default_keep_aspect() -> bool {
     true
 }
 
+fn default_gap_mm() -> f64 {
+    12.0
+}
+
+fn default_margin_top() -> f64 {
+    18.0
+}
+
+fn default_margin_bottom() -> f64 {
+    18.0
+}
+
+fn default_margin_left() -> f64 {
+    20.0
+}
+
+fn default_margin_right() -> f64 {
+    20.0
+}
+
+/// Marginesy strony dokumentu w mm.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PageMargins {
+    #[serde(default = "default_margin_top")]
+    pub top_mm: f64,
+    #[serde(default = "default_margin_bottom")]
+    pub bottom_mm: f64,
+    #[serde(default = "default_margin_left")]
+    pub left_mm: f64,
+    #[serde(default = "default_margin_right")]
+    pub right_mm: f64,
+}
+
+impl Default for PageMargins {
+    fn default() -> Self {
+        Self {
+            top_mm: default_margin_top(),
+            bottom_mm: default_margin_bottom(),
+            left_mm: default_margin_left(),
+            right_mm: default_margin_right(),
+        }
+    }
+}
+
+/// Kolumna bloku układu: opcjonalne źródło danych i podpis.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnSlot {
+    #[serde(default)]
+    pub column_id: Option<String>,
+    #[serde(default)]
+    pub caption: String,
+}
+
 /// Blok szablonu dokumentu (kreator drag & drop).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
@@ -156,6 +212,10 @@ pub enum Block {
         margin_top_mm: f64,
         #[serde(default)]
         margin_bottom_mm: f64,
+        #[serde(default)]
+        margin_left_mm: f64,
+        #[serde(default)]
+        margin_right_mm: f64,
         #[serde(default = "default_font_size")]
         font_size_pt: f64,
         /// Kolor tekstu w formacie \`#rrggbb\` (brak = domyślny kolor dokumentu).
@@ -177,6 +237,10 @@ pub enum Block {
         margin_top_mm: f64,
         #[serde(default)]
         margin_bottom_mm: f64,
+        #[serde(default)]
+        margin_left_mm: f64,
+        #[serde(default)]
+        margin_right_mm: f64,
         #[serde(default = "default_font_size")]
         font_size_pt: f64,
     },
@@ -192,6 +256,10 @@ pub enum Block {
         margin_top_mm: f64,
         #[serde(default)]
         margin_bottom_mm: f64,
+        #[serde(default)]
+        margin_left_mm: f64,
+        #[serde(default)]
+        margin_right_mm: f64,
         #[serde(default = "default_sig_width")]
         width_mm: f64,
     },
@@ -221,8 +289,34 @@ pub enum Block {
         margin_top_mm: f64,
         #[serde(default)]
         margin_bottom_mm: f64,
+        #[serde(default)]
+        margin_left_mm: f64,
+        #[serde(default)]
+        margin_right_mm: f64,
         #[serde(default = "default_font_size")]
         font_size_pt: f64,
+        #[serde(default)]
+        align: Align,
+    },
+    /// Układ dowolnej liczby kolumn (1..12) z odstępem i wspólnym rozmiarem fontu.
+    Columns {
+        id: String,
+        #[serde(default)]
+        columns: Vec<ColumnSlot>,
+        #[serde(default)]
+        margin_top_mm: f64,
+        #[serde(default)]
+        margin_bottom_mm: f64,
+        #[serde(default)]
+        margin_left_mm: f64,
+        #[serde(default)]
+        margin_right_mm: f64,
+        #[serde(default = "default_font_size")]
+        font_size_pt: f64,
+        #[serde(default = "default_gap_mm")]
+        gap_mm: f64,
+        #[serde(default)]
+        align: Align,
     },
     /// Tabela X-kolumnowa. Pierwszy wiersz to nagłówek, komórki obsługują Markdown i \`{{zmienne}}\`.
     Table {
@@ -254,6 +348,10 @@ pub enum Block {
         margin_top_mm: f64,
         #[serde(default)]
         margin_bottom_mm: f64,
+        #[serde(default)]
+        margin_left_mm: f64,
+        #[serde(default)]
+        margin_right_mm: f64,
     },
     /// Obraz wgrywany z komputera (data URL PNG/JPEG).
     Image {
@@ -274,6 +372,10 @@ pub enum Block {
         margin_top_mm: f64,
         #[serde(default)]
         margin_bottom_mm: f64,
+        #[serde(default)]
+        margin_left_mm: f64,
+        #[serde(default)]
+        margin_right_mm: f64,
     },
     /// Element swobodnie pozycjonowany względem treści strony (warstwa pod lub nad tekstem).
     Absolute {
@@ -300,6 +402,7 @@ impl Block {
             | Block::Spacer { id, .. }
             | Block::Separator { id, .. }
             | Block::Columns2 { id, .. }
+            | Block::Columns { id, .. }
             | Block::Table { id, .. }
             | Block::Image { id, .. }
             | Block::Absolute { id, .. } => id,
@@ -325,6 +428,8 @@ pub struct Template {
     pub page_size: PageSize,
     #[serde(default)]
     pub blocks: Vec<Block>,
+    #[serde(default)]
+    pub margins: PageMargins,
     #[serde(default)]
     pub updated_at: String,
 }
@@ -488,6 +593,8 @@ pub fn default_template() -> Template {
                 align: Align::Center,
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 4.0,
+                margin_left_mm: 0.0,
+                margin_right_mm: 0.0,
                 font_size_pt: 16.0,
                 color: None,
                 line_height: 1.0,
@@ -498,6 +605,8 @@ pub fn default_template() -> Template {
                 align: Align::Left,
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 2.0,
+                margin_left_mm: 0.0,
+                margin_right_mm: 0.0,
                 font_size_pt: 11.0,
                 color: None,
                 line_height: 1.0,
@@ -508,6 +617,8 @@ pub fn default_template() -> Template {
                 align: Align::Left,
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 0.0,
+                margin_left_mm: 0.0,
+                margin_right_mm: 0.0,
                 font_size_pt: 11.0,
                 color: None,
                 line_height: 1.0,
@@ -518,6 +629,8 @@ pub fn default_template() -> Template {
                 align: Align::Left,
                 margin_top_mm: 0.0,
                 margin_bottom_mm: 0.0,
+                margin_left_mm: 0.0,
+                margin_right_mm: 0.0,
                 font_size_pt: 11.0,
                 color: None,
                 line_height: 1.0,
@@ -534,9 +647,13 @@ pub fn default_template() -> Template {
                 right_caption: "Podpis odbiorcy".into(),
                 margin_top_mm: 2.0,
                 margin_bottom_mm: 0.0,
+                margin_left_mm: 0.0,
+                margin_right_mm: 0.0,
                 font_size_pt: 11.0,
+                align: Align::Left,
             },
         ],
+        margins: PageMargins::default(),
         updated_at: String::new(),
     }
 }

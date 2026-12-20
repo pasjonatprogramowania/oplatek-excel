@@ -177,11 +177,17 @@ fn template_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Template> {
             )),
         )
     })?;
+    let margins_json: Option<String> = row.get(5)?;
+    let margins = margins_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
     Ok(Template {
         id: row.get(0)?,
         name: row.get(1)?,
         page_size,
         blocks,
+        margins,
         updated_at: row.get(4)?,
     })
 }
@@ -1034,7 +1040,7 @@ impl Db {
     pub fn list_templates(&self) -> Result<Vec<Template>, String> {
         let conn = self.lock();
         let mut stmt = conn
-            .prepare("SELECT id, name, page_size, blocks_json, updated_at FROM templates ORDER BY rowid ASC")
+            .prepare("SELECT id, name, page_size, blocks_json, updated_at, margins_json FROM templates ORDER BY rowid ASC")
             .map_err(db_err)?;
         let rows = stmt.query_map([], template_from_row).map_err(db_err)?;
         let mut out = Vec::new();
@@ -1047,7 +1053,7 @@ impl Db {
     pub fn get_template(&self, id: &str) -> Result<Template, String> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id, name, page_size, blocks_json, updated_at FROM templates WHERE id = ?1",
+            "SELECT id, name, page_size, blocks_json, updated_at, margins_json FROM templates WHERE id = ?1",
             params![id],
             template_from_row,
         )
@@ -1080,11 +1086,13 @@ impl Db {
         };
         let blocks_json = serde_json::to_string(&template.blocks)
             .map_err(|e| format!("Błąd zapisu szablonu: {e}"))?;
+        let margins_json = serde_json::to_string(&template.margins)
+            .map_err(|e| format!("Błąd zapisu marginesów szablonu: {e}"))?;
         let conn = self.lock();
         conn.execute(
-            "INSERT INTO templates (id, name, page_size, blocks_json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, page_size = excluded.page_size, blocks_json = excluded.blocks_json, updated_at = excluded.updated_at",
-            params![template.id, template.name, page_size, blocks_json, template.updated_at],
+            "INSERT INTO templates (id, name, page_size, blocks_json, updated_at, margins_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, page_size = excluded.page_size, blocks_json = excluded.blocks_json, updated_at = excluded.updated_at, margins_json = excluded.margins_json",
+            params![template.id, template.name, page_size, blocks_json, template.updated_at, margins_json],
         )
         .map_err(db_err)?;
         Ok(template)
@@ -1213,6 +1221,27 @@ fn run_migrations(conn: &mut Connection) -> Result<(), String> {
         .map_err(db_err)?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(db_err)?;
+    }
+    if version < 4 {
+        // v4: marginesy strony dokumentu (JSON w templates).
+        let tx = conn.transaction().map_err(db_err)?;
+        // Idempotentnie: poprzedni proces mógł dodać kolumnę i przerwać przed zapisem wersji.
+        let has_margins = {
+            let mut stmt = tx.prepare("PRAGMA table_info(templates)").map_err(db_err)?;
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(db_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            names.iter().any(|name| name == "margins_json")
+        };
+        if !has_margins {
+            tx.execute_batch("ALTER TABLE templates ADD COLUMN margins_json TEXT;")
+                .map_err(db_err)?;
+        }
+        tx.execute_batch("PRAGMA user_version = 4;")
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
     }
     Ok(())
 }
@@ -1384,6 +1413,8 @@ mod tests {
             id: "s1".into(),
             height_mm: 12.0,
         }];
+        t.margins.top_mm = 5.0;
+        t.margins.left_mm = 9.0;
         let saved = db.save_template(t).unwrap();
         assert!(!saved.id.is_empty());
         assert_eq!(saved.name, "Nowy szablon");
@@ -1391,6 +1422,9 @@ mod tests {
         let fetched = db.get_template(&saved.id).unwrap();
         assert_eq!(fetched.page_size, PageSize::A5);
         assert_eq!(fetched.blocks, saved.blocks);
+        assert_eq!(fetched.margins, saved.margins);
+        assert_eq!(fetched.margins.top_mm, 5.0);
+        assert_eq!(fetched.margins.left_mm, 9.0);
         db.delete_template(&saved.id).unwrap();
         assert_eq!(db.list_templates().unwrap().len(), 1);
 
