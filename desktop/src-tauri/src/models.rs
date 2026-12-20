@@ -311,6 +311,16 @@ pub fn slugify_label(label: &str) -> String {
     }
 }
 
+/// Katalog (tabela danych) - wiele niezależnych tabel w jednej bazie.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Table {
+    pub id: String,
+    pub name: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 /// Domyślne kolumny tworzone przy pierwszym uruchomieniu.
 pub fn default_columns() -> Vec<Column> {
     vec![
