@@ -20,6 +20,7 @@ import { marked } from "marked";
 import {
 	Columns2,
 	Columns3,
+	Download,
 	GripVertical,
 	Image as ImageIcon,
 	Minus,
@@ -305,6 +306,9 @@ export function TemplateEditor({
 		{ key: "rightMm", label: "Prawo" },
 	];
 	const [saving, setSaving] = useState(false);
+	const [fontFamilies, setFontFamilies] = useState<string[]>([]);
+	const [fontUrl, setFontUrl] = useState("");
+	const [fontBusy, setFontBusy] = useState(false);
 	const editorApiRef = useRef<MarkdownEditorApi | null>(null);
 	const sensors = useSensors(
 		useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -326,6 +330,10 @@ export function TemplateEditor({
 		if (!previewRecordId && records[0]) setPreviewRecordId(records[0].id);
 	}, [records, previewRecordId]);
 
+	useEffect(() => {
+		void loadFontFamilies();
+	}, []);
+
 	const previewRecord = useMemo(
 		() => records.find((record) => record.id === previewRecordId) ?? records[0],
 		[records, previewRecordId],
@@ -338,6 +346,31 @@ export function TemplateEditor({
 
 	function updateDraft(patch: Partial<Template>) {
 		setDraft((current) => (current ? { ...current, ...patch } : current));
+	}
+
+	async function loadFontFamilies() {
+		try {
+			setFontFamilies(await api.listFontFamilies());
+		} catch (error) {
+			toast(String(error), "error");
+		}
+	}
+
+	async function downloadFont() {
+		const url = fontUrl.trim();
+		if (!url) return;
+		setFontBusy(true);
+		try {
+			const family = await api.downloadFontFromUrl(url);
+			await loadFontFamilies();
+			updateDraft({ fontFamily: family });
+			setFontUrl("");
+			toast(`Pobrano czcionkę „${family}”.`, "success");
+		} catch (error) {
+			toast(String(error), "error");
+		} finally {
+			setFontBusy(false);
+		}
 	}
 
 	function updateBlock(id: string, patch: Partial<Block>) {
@@ -475,6 +508,7 @@ export function TemplateEditor({
 			pageSize: "a4",
 			blocks: [newBlock("markdown")],
 			margins: { topMm: 18, bottomMm: 18, leftMm: 20, rightMm: 20 },
+			fontFamily: null,
 			updatedAt: "",
 		};
 		setDraft(template);
@@ -527,6 +561,41 @@ export function TemplateEditor({
 					<option value="a4">A4</option>
 					<option value="a5">A5</option>
 				</select>
+				<label className="flex items-center gap-1 text-xs text-slate-500">
+					Czcionka
+					<select
+						className="field w-32"
+						value={draft.fontFamily ?? "Noto Sans"}
+						onChange={(event) =>
+							updateDraft({ fontFamily: event.target.value })
+						}
+					>
+						{(fontFamilies.length > 0 ? fontFamilies : ["Noto Sans"]).map(
+							(family) => (
+								<option key={family} value={family}>
+									{family}
+								</option>
+							),
+						)}
+					</select>
+				</label>
+				<div className="flex items-center gap-1">
+					<input
+						className="field w-64"
+						value={fontUrl}
+						onChange={(event) => setFontUrl(event.target.value)}
+						placeholder="Wgraj czcionkę z linku Google Fonts"
+						title="Link CSS Google Fonts albo bezpośredni URL pliku .ttf/.otf"
+					/>
+					<button
+						className="btn-secondary"
+						onClick={() => void downloadFont()}
+						disabled={fontBusy || !fontUrl.trim()}
+					>
+						<Download className="h-4 w-4" />{" "}
+						{fontBusy ? "Pobieranie…" : "Pobierz"}
+					</button>
+				</div>
 				<div className="flex items-center gap-1">
 					<span className="text-xs text-slate-500">Marginesy:</span>
 					{marginFields.map(({ key, label }) => (
@@ -661,6 +730,7 @@ export function TemplateEditor({
 								position: "relative",
 								isolation: "isolate",
 								padding: `${draft.margins.topMm}mm ${draft.margins.rightMm}mm ${draft.margins.bottomMm}mm ${draft.margins.leftMm}mm`,
+								fontFamily: `"${draft.fontFamily ?? "Noto Sans"}", "Noto Sans", sans-serif`,
 								minHeight:
 									paperWidthMm *
 									PX_PER_MM *

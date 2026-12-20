@@ -53,6 +53,8 @@ typst-pdf = "0.15"
 typst-layout = "0.15"
 typst-render = "0.15"
 typst-as-lib = "0.18"
+# HTTP do pobierania czcionek; systemowy TLS (na Windows schannel) bez zależności budowlanych.
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
 
 [dev-dependencies]
 tempfile = "3"

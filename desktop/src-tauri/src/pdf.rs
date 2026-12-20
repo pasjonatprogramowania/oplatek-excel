@@ -4,6 +4,7 @@
 //! Podpisy PNG trafiają do Typst jako bajty wejściowe (`sys.inputs`), bez plików pośrednich.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use base64::Engine;
 use serde_json::{Map, Value};
@@ -20,6 +21,153 @@ static FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.tt
 static FONT_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSans-Bold.ttf");
 static FONT_ITALIC: &[u8] = include_bytes!("../assets/fonts/NotoSans-Italic.ttf");
 static FONT_BOLD_ITALIC: &[u8] = include_bytes!("../assets/fonts/NotoSans-BoldItalic.ttf");
+static FONT_LATO_REGULAR: &[u8] = include_bytes!("../assets/fonts/Lato-Regular.ttf");
+static FONT_LATO_BOLD: &[u8] = include_bytes!("../assets/fonts/Lato-Bold.ttf");
+static FONT_PT_SERIF_REGULAR: &[u8] = include_bytes!("../assets/fonts/PTSerif-Regular.ttf");
+static FONT_PT_SERIF_BOLD: &[u8] = include_bytes!("../assets/fonts/PTSerif-Bold.ttf");
+
+/// Domyślna rodzina czcionek dokumentu.
+pub const DEFAULT_FONT_FAMILY: &str = "Noto Sans";
+
+/// Maksymalny rozmiar pliku czcionki (10 MB).
+pub const MAX_FONT_BYTES: usize = 10 * 1024 * 1024;
+
+/// Wbudowana (offline) rodzina czcionek wraz z plikami TTF osadzonymi w binarce.
+pub struct FontFamily {
+    pub name: &'static str,
+    pub fonts: &'static [&'static [u8]],
+}
+
+/// Wbudowane rodziny czcionek obsługujące polskie znaki.
+pub const BUILTIN_FONT_FAMILIES: &[FontFamily] = &[
+    FontFamily {
+        name: "Noto Sans",
+        fonts: &[FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_BOLD_ITALIC],
+    },
+    FontFamily {
+        name: "Lato",
+        fonts: &[FONT_LATO_REGULAR, FONT_LATO_BOLD],
+    },
+    FontFamily {
+        name: "PT Serif",
+        fonts: &[FONT_PT_SERIF_REGULAR, FONT_PT_SERIF_BOLD],
+    },
+];
+
+/// Czy bajty zaczynają się od nagłówka czcionki TrueType/OpenType/kolekcji.
+pub fn is_font_data(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x00, 0x01, 0x00, 0x00])
+        || bytes.starts_with(b"OTTO")
+        || bytes.starts_with(b"ttcf")
+        || bytes.starts_with(b"true")
+}
+
+fn is_style_token(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "regular"
+            | "bold"
+            | "italic"
+            | "bolditalic"
+            | "light"
+            | "medium"
+            | "semibold"
+            | "extrabold"
+            | "black"
+            | "thin"
+            | "oblique"
+    ) || token.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Nazwa rodziny z nazwy pliku: bez rozszerzenia i końcowego stylu (Regular/Bold/...).
+///
+/// shortcut: nazwa z pliku zamiast metadanych fontu, przenieś na ttf-parser gdy
+/// pojawią się pliki, których nazwa nie odpowiada rodzinie wewnętrznej.
+pub fn family_from_file_name(file_name: &str) -> String {
+    let stem = file_name
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(file_name);
+    let mut base = stem.replace('_', " ");
+    while let Some((head, tail)) = base.trim().rsplit_once(['-', ' ']) {
+        if !is_style_token(tail.trim()) {
+            break;
+        }
+        base = head.trim().to_string();
+    }
+    base.trim().to_string()
+}
+
+/// Wczytuje czcionki użytkownika (TTF/OTF) z katalogu; nazwa rodziny z nazwy pliku.
+///
+/// Nieobsługiwane lub uszkodzone pliki są pomijane, brak katalogu daje pustą listę.
+pub fn load_user_fonts(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut fonts: Vec<(String, Vec<u8>)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let supported = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf"));
+        if !supported {
+            continue;
+        }
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let family = family_from_file_name(file_name);
+        if family.is_empty() {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        if bytes.len() > MAX_FONT_BYTES || !is_font_data(&bytes) {
+            continue;
+        }
+        fonts.push((family, bytes));
+    }
+    fonts.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    fonts.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    fonts
+}
+
+/// Waliduje wybraną rodzinę do znanych (wbudowane + użytkownika); fallback Noto Sans.
+fn resolve_font_family(selected: Option<&str>, user_fonts: &[(String, Vec<u8>)]) -> String {
+    let Some(name) = selected.map(str::trim).filter(|name| !name.is_empty()) else {
+        return DEFAULT_FONT_FAMILY.to_string();
+    };
+    if let Some(family) = BUILTIN_FONT_FAMILIES
+        .iter()
+        .find(|family| family.name.eq_ignore_ascii_case(name))
+    {
+        return family.name.to_string();
+    }
+    if let Some((family, _)) = user_fonts
+        .iter()
+        .find(|(family, _)| family.eq_ignore_ascii_case(name))
+    {
+        return family.clone();
+    }
+    DEFAULT_FONT_FAMILY.to_string()
+}
+
+/// Wszystkie fonty silnika Typst: wbudowane + pobrane przez użytkownika.
+fn engine_fonts(user_fonts: &[(String, Vec<u8>)]) -> Vec<Bytes> {
+    let mut fonts = Vec::new();
+    for family in BUILTIN_FONT_FAMILIES {
+        for data in family.fonts {
+            fonts.push(Bytes::new(data.to_vec()));
+        }
+    }
+    for (_, data) in user_fonts {
+        fonts.push(Bytes::new(data.clone()));
+    }
+    fonts
+}
 
 /// Bezpieczny literał tekstowy Typst (bez interpretacji markupu).
 fn typst_string(value: &str) -> String {
@@ -985,7 +1133,12 @@ pub fn render_pdf(
     values: &Map<String, Value>,
     signatures: &HashMap<String, Vec<u8>>,
 ) -> Result<Vec<u8>, String> {
-    render_pdf_pages(template, columns, &[DocumentPage { values, signatures }])
+    render_pdf_pages(
+        template,
+        columns,
+        &[DocumentPage { values, signatures }],
+        None,
+    )
 }
 
 /// Renderuje wielostronicowy PDF: jeden wiersz danych na stronę (z podziałem strony).
@@ -993,6 +1146,7 @@ fn render_pdf_pages(
     template: &Template,
     columns: &[Column],
     pages: &[DocumentPage<'_>],
+    fonts_dir: Option<&Path>,
 ) -> Result<Vec<u8>, String> {
     let columns_by_id: HashMap<&str, &Column> =
         columns.iter().map(|c| (c.id.as_str(), c)).collect();
@@ -1006,8 +1160,11 @@ fn render_pdf_pages(
         PageSize::A5 => "a5",
     };
     let page_margins = page_margin_typst(&template.margins);
+    let user_fonts = fonts_dir.map(load_user_fonts).unwrap_or_default();
+    let font_family = resolve_font_family(template.font_family.as_deref(), &user_fonts);
+    let font = typst_string(&font_family);
     let mut source = format!(
-        "#import sys: inputs\n#set page(paper: \"{paper}\", margin: {page_margins})\n#set text(font: \"Noto Sans\", size: 11pt, lang: \"pl\")\n#set par(leading: 0.65em, spacing: 0.85em)\n#set list(indent: 4mm, body-indent: 2mm)\n\n"
+        "#import sys: inputs\n#set page(paper: \"{paper}\", margin: {page_margins})\n#set text(font: {font}, size: 11pt, lang: \"pl\")\n#set par(leading: 0.65em, spacing: 0.85em)\n#set list(indent: 4mm, body-indent: 2mm)\n\n"
     );
 
     for (page_index, page) in pages.iter().enumerate() {
@@ -1053,7 +1210,7 @@ fn render_pdf_pages(
 
     let engine = TypstEngine::builder()
         .main_file(source)
-        .fonts([FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_BOLD_ITALIC])
+        .fonts(engine_fonts(&user_fonts))
         .build();
     let compiled = engine
         .compile_with_input::<Dict, PagedDocument>(inputs)
@@ -1075,6 +1232,7 @@ pub fn render_records_pdf(
     db: &Db,
     template_id: &str,
     record_id: Option<&str>,
+    fonts_dir: Option<&Path>,
 ) -> Result<RenderedDocument, String> {
     let template = db.get_template(template_id)?;
     let columns = db.list_columns()?;
@@ -1099,13 +1257,18 @@ pub fn render_records_pdf(
         .iter()
         .map(|(values, signatures)| DocumentPage { values, signatures })
         .collect();
-    let pdf = render_pdf_pages(&template, &columns, &pages)?;
+    let pdf = render_pdf_pages(&template, &columns, &pages, fonts_dir)?;
     Ok(RenderedDocument { pdf, rows })
 }
 
 /// Wczytuje dane z bazy i renderuje PDF dla wskazanego wiersza i szablonu.
-pub fn render_record_pdf(db: &Db, record_id: &str, template_id: &str) -> Result<Vec<u8>, String> {
-    Ok(render_records_pdf(db, template_id, Some(record_id))?.pdf)
+pub fn render_record_pdf(
+    db: &Db,
+    record_id: &str,
+    template_id: &str,
+    fonts_dir: Option<&Path>,
+) -> Result<Vec<u8>, String> {
+    Ok(render_records_pdf(db, template_id, Some(record_id), fonts_dir)?.pdf)
 }
 
 #[cfg(test)]
@@ -1206,6 +1369,7 @@ mod tests {
                 },
             ],
             margins: PageMargins::default(),
+            font_family: None,
             updated_at: String::new(),
         }
     }
@@ -1305,11 +1469,11 @@ mod tests {
             "2026-12-19T14:30:00Z",
         )
         .unwrap();
-        let pdf = render_record_pdf(&db, &rec.id, &tpl.id).unwrap();
+        let pdf = render_record_pdf(&db, &rec.id, &tpl.id, None).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(pdf.len() > 10_000);
-        assert!(render_record_pdf(&db, "nieistnieje", &tpl.id).is_err());
-        assert!(render_record_pdf(&db, &rec.id, "nieistnieje").is_err());
+        assert!(render_record_pdf(&db, "nieistnieje", &tpl.id, None).is_err());
+        assert!(render_record_pdf(&db, &rec.id, "nieistnieje", None).is_err());
     }
 
     fn inline_ctx<'a>(
@@ -1403,8 +1567,8 @@ mod tests {
         vals.insert("nazwisko".into(), json!("Żółć"));
         db.update_record(&r1.id, vals).unwrap();
         let tpl = db.list_templates().unwrap().into_iter().next().unwrap();
-        let single = render_records_pdf(&db, &tpl.id, Some(&r1.id)).unwrap();
-        let all = render_records_pdf(&db, &tpl.id, None).unwrap();
+        let single = render_records_pdf(&db, &tpl.id, Some(&r1.id), None).unwrap();
+        let all = render_records_pdf(&db, &tpl.id, None, None).unwrap();
         assert_eq!(single.rows, 1);
         assert_eq!(all.rows, 2);
         assert!(all.pdf.starts_with(b"%PDF-"));
@@ -1721,6 +1885,88 @@ mod tests {
             }
             other => panic!("oczekiwano columns, jest: {other:?}"),
         }
+    }
+
+    fn font_template(font_family: Option<&str>) -> Template {
+        let mut template = sample_template();
+        template.font_family = font_family.map(str::to_string);
+        template.blocks = vec![Block::Markdown {
+            id: "m".into(),
+            text: "Zażółć gęślą jaźń: ąćęłńóśźż ĄĆĘŁŃÓŚŹŻ".into(),
+            align: Align::Left,
+            margin_top_mm: 0.0,
+            margin_bottom_mm: 0.0,
+            margin_left_mm: 0.0,
+            margin_right_mm: 0.0,
+            font_size_pt: 11.0,
+            color: None,
+            line_height: 1.0,
+        }];
+        template
+    }
+
+    #[test]
+    fn pdf_renders_every_builtin_font_family_with_polish_characters() {
+        for family in BUILTIN_FONT_FAMILIES {
+            let template = font_template(Some(family.name));
+            let pdf = render_pdf(
+                &template,
+                &default_columns(),
+                &sample_values(),
+                &HashMap::new(),
+            )
+            .unwrap_or_else(|err| panic!("{}: {err}", family.name));
+            assert!(pdf.starts_with(b"%PDF-"), "{}: nagłówek %PDF", family.name);
+            assert!(pdf.len() > 5_000, "{}: pusty PDF", family.name);
+        }
+    }
+
+    #[test]
+    fn unknown_font_family_falls_back_to_noto_sans() {
+        let template = font_template(Some("Nieistniejąca Rodzina"));
+        let pdf = render_pdf(
+            &template,
+            &default_columns(),
+            &sample_values(),
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert_eq!(
+            resolve_font_family(Some("Nieistniejąca Rodzina"), &[]),
+            DEFAULT_FONT_FAMILY
+        );
+        assert_eq!(resolve_font_family(None, &[]), DEFAULT_FONT_FAMILY);
+    }
+
+    #[test]
+    fn font_data_validation_rejects_garbage_and_accepts_headers() {
+        assert!(is_font_data(&[0x00, 0x01, 0x00, 0x00, 0x00]));
+        assert!(is_font_data(b"OTTO...."));
+        assert!(is_font_data(b"ttcf...."));
+        assert!(is_font_data(b"true...."));
+        assert!(!is_font_data(b"\x89PNG\r\n\x1a\n"));
+        assert!(!is_font_data(b"<html>"));
+        assert!(!is_font_data(&[]));
+    }
+
+    #[test]
+    fn user_fonts_load_from_directory_with_family_from_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Moja Czcionka-Bold.ttf"), FONT_LATO_REGULAR).unwrap();
+        std::fs::write(dir.path().join("Zepsuta.ttf"), b"nie font").unwrap();
+        std::fs::write(dir.path().join("notatka.txt"), b"tekst").unwrap();
+        let fonts = load_user_fonts(dir.path());
+        assert_eq!(fonts.len(), 1);
+        assert_eq!(fonts[0].0, "Moja Czcionka");
+        assert_eq!(fonts[0].1, FONT_LATO_REGULAR);
+        assert!(load_user_fonts(&dir.path().join("brak")).is_empty());
+        assert_eq!(family_from_file_name("Lato-Regular.ttf"), "Lato");
+        assert_eq!(
+            family_from_file_name("PT_Serif_Bold_Italic.otf"),
+            "PT Serif"
+        );
+        assert_eq!(family_from_file_name("NotoSans-BoldItalic.ttf"), "NotoSans");
     }
 
     #[test]

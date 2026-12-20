@@ -430,6 +430,9 @@ pub struct Template {
     pub blocks: Vec<Block>,
     #[serde(default)]
     pub margins: PageMargins,
+    /// Rodzina czcionki dokumentu (brak = „Noto Sans”).
+    #[serde(default)]
+    pub font_family: Option<String>,
     #[serde(default)]
     pub updated_at: String,
 }
@@ -586,6 +589,7 @@ pub fn default_template() -> Template {
         id: "potwierdzenie-wydania-oplatka".into(),
         name: "Potwierdzenie wydania opłatka".into(),
         page_size: PageSize::A4,
+        font_family: None,
         blocks: vec![
             Block::Markdown {
                 id: "blok-tytul".into(),

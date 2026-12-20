@@ -25,6 +25,8 @@ pub struct ServerHandle {
 pub struct AppState {
     pub db: Db,
     pub server: Mutex<Option<ServerHandle>>,
+    /// Katalog pobranych czcionek (`%APPDATA%\pl.oplatek.katalog\fonts`).
+    pub fonts_dir: PathBuf,
 }
 
 /// Nazwa komputera gospodarza.
@@ -374,9 +376,11 @@ pub async fn generate_pdf(
     state: State<'_, AppState>,
 ) -> Result<ExportSummary, String> {
     let db = state.db.clone();
+    let fonts_dir = state.fonts_dir.clone();
     let path = path_from_string(path);
     tauri::async_runtime::spawn_blocking(move || {
-        let document = pdf::render_records_pdf(&db, &template_id, record_id.as_deref())?;
+        let document =
+            pdf::render_records_pdf(&db, &template_id, record_id.as_deref(), Some(&fonts_dir))?;
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)
@@ -432,6 +436,166 @@ pub async fn read_image_data_url(path: String) -> Result<String, String> {
         .map_err(|e| format!("Błąd zadania odczytu obrazu: {e}"))?
 }
 
+// ---------- Czcionki ----------
+
+/// Lista rodzin czcionek: wbudowane (offline) + pobrane przez użytkownika.
+#[tauri::command]
+pub fn list_font_families(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let mut families: Vec<String> = pdf::BUILTIN_FONT_FAMILIES
+        .iter()
+        .map(|family| family.name.to_string())
+        .collect();
+    for (family, _) in pdf::load_user_fonts(&state.fonts_dir) {
+        if !families
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(&family))
+        {
+            families.push(family);
+        }
+    }
+    Ok(families)
+}
+
+/// Pierwszy adres TTF w CSS Google Fonts.
+fn first_ttf_url(css: &str) -> Option<String> {
+    let lower = css.to_ascii_lowercase();
+    let mut offset = 0;
+    while let Some(found) = lower[offset..].find("url(") {
+        let start = offset + found + 4;
+        let end = start + lower[start..].find(')')?;
+        let url = css[start..end].trim().trim_matches(['"', '\'']).trim();
+        if url.to_ascii_lowercase().contains(".ttf") {
+            return Some(url.to_string());
+        }
+        offset = end + 1;
+    }
+    None
+}
+
+/// Nazwa rodziny z adresu CSS Google Fonts (`family=PT+Serif:...`).
+fn google_fonts_family(url: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    for pair in query.split('&') {
+        let Some(value) = pair.strip_prefix("family=") else {
+            continue;
+        };
+        let name = value.split(':').next()?.replace('+', " ");
+        let name = name.trim();
+        if !name.is_empty() {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+/// Bezpieczna nazwa pliku czcionki (bez ścieżek i znaków spoza alfabetu).
+fn safe_font_name(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.trim().chars() {
+        if ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_') {
+            out.push(ch);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches([' ', '-']);
+    let short: String = out.chars().take(80).collect();
+    if short.is_empty() {
+        "font".to_string()
+    } else {
+        short
+    }
+}
+
+fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Adres musi zaczynać się od http:// lub https://.".to_string());
+    }
+    // Domyślny provider ureq to Rustls; w tej kompilacji używamy systemowego TLS.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .into();
+    let mut response = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("Nie udało się pobrać czcionki: {e}"))?;
+    if let Some(length) = response
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok())
+    {
+        if length > pdf::MAX_FONT_BYTES {
+            return Err("Czcionka jest za duża (limit 10 MB).".to_string());
+        }
+    }
+    let bytes = response
+        .body_mut()
+        .read_to_vec()
+        .map_err(|e| format!("Nie udało się odczytać czcionki: {e}"))?;
+    if bytes.len() > pdf::MAX_FONT_BYTES {
+        return Err("Czcionka jest za duża (limit 10 MB).".to_string());
+    }
+    Ok(bytes)
+}
+
+/// Pobiera czcionkę TTF/OTF z bezpośredniego adresu albo CSS Google Fonts
+/// i zapisuje ją w katalogu czcionek użytkownika. Zwraca nazwę rodziny.
+pub fn download_font(url: &str, fonts_dir: &Path) -> Result<String, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("Podaj adres czcionki.".to_string());
+    }
+    let (font_url, family) = if url.contains("fonts.googleapis.com/css") {
+        let css = String::from_utf8(fetch_bytes(url)?)
+            .map_err(|_| "Google Fonts zwróciło nieczytelny CSS.".to_string())?;
+        let font_url = first_ttf_url(&css)
+            .ok_or_else(|| "Nie znaleziono czcionki TTF w odpowiedzi Google Fonts.".to_string())?;
+        let family = google_fonts_family(url).unwrap_or_else(|| {
+            pdf::family_from_file_name(font_url.rsplit('/').next().unwrap_or("font.ttf"))
+        });
+        (font_url, family)
+    } else {
+        let file_name = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .rsplit('/')
+            .next()
+            .unwrap_or("font.ttf");
+        (url.to_string(), pdf::family_from_file_name(file_name))
+    };
+    let bytes = fetch_bytes(&font_url)?;
+    if !pdf::is_font_data(&bytes) {
+        return Err("Pobrany plik nie jest czcionką TTF/OTF.".to_string());
+    }
+    let family = family.trim();
+    let family = if family.is_empty() { "Font" } else { family };
+    std::fs::create_dir_all(fonts_dir)
+        .map_err(|e| format!("Nie udało się utworzyć katalogu czcionek: {e}"))?;
+    let path = fonts_dir.join(format!("{}.ttf", safe_font_name(family)));
+    std::fs::write(&path, &bytes).map_err(|e| format!("Nie udało się zapisać czcionki: {e}"))?;
+    Ok(family.to_string())
+}
+
+/// Pobiera czcionkę z linku Google Fonts (CSS) lub bezpośredniego URL i zwraca rodzinę.
+#[tauri::command]
+pub async fn download_font_from_url(
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let fonts_dir = state.fonts_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || download_font(&url, &fonts_dir))
+        .await
+        .map_err(|e| format!("Błąd zadania pobierania czcionki: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,6 +615,49 @@ mod tests {
         assert!(!info.server_running);
         assert!(info.qr_svg.contains("<svg"));
         assert!(info.warning.unwrap().contains("brak serwera"));
+    }
+
+    #[test]
+    fn first_ttf_url_picks_truetype_source() {
+        let css = "@font-face { font-family: 'Lato'; src: url(https://fonts.gstatic.com/s/lato/a.woff2) format('woff2'); }\n@font-face { src: url(\"https://fonts.gstatic.com/s/lato/a.ttf\") format('truetype'); }";
+        assert_eq!(
+            first_ttf_url(css).as_deref(),
+            Some("https://fonts.gstatic.com/s/lato/a.ttf")
+        );
+        assert_eq!(
+            first_ttf_url("@font-face { src: url(x.woff2) format('woff2'); }"),
+            None
+        );
+    }
+
+    #[test]
+    fn google_fonts_family_parsed_from_css_url() {
+        assert_eq!(
+            google_fonts_family(
+                "https://fonts.googleapis.com/css2?family=PT+Serif:ital,wght@0,400&display=swap"
+            )
+            .as_deref(),
+            Some("PT Serif")
+        );
+        assert_eq!(
+            google_fonts_family("https://fonts.googleapis.com/css2?display=swap"),
+            None
+        );
+    }
+
+    #[test]
+    fn download_rejects_invalid_url_without_network() {
+        let dir = std::env::temp_dir();
+        assert!(download_font("", &dir).is_err());
+        assert!(download_font("ftp://example.com/font.ttf", &dir).is_err());
+        assert!(download_font("nie-adres", &dir).is_err());
+    }
+
+    #[test]
+    fn safe_font_name_strips_paths() {
+        assert_eq!(safe_font_name("PT Serif"), "PT Serif");
+        assert_eq!(safe_font_name("../Lato:bold"), "Lato-bold");
+        assert_eq!(safe_font_name("   "), "font");
     }
 
     #[test]

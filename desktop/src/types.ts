@@ -202,6 +202,8 @@ export interface Template {
 	pageSize: "a4" | "a5";
 	blocks: Block[];
 	margins: PageMargins;
+	/** Rodzina czcionki dokumentu (null = Noto Sans). */
+	fontFamily: string | null;
 	updatedAt: string;
 }
 

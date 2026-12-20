@@ -103,6 +103,7 @@ pub fn run() {
             app.manage(AppState {
                 db,
                 server: Mutex::new(server),
+                fonts_dir: data_dir.join("fonts"),
             });
             Ok(())
         })
@@ -139,6 +140,8 @@ pub fn run() {
             commands::import_apply,
             commands::generate_pdf,
             commands::read_image_data_url,
+            commands::list_font_families,
+            commands::download_font_from_url,
         ])
         .run(tauri::generate_context!())
         .expect("błąd uruchamiania aplikacji Tauri");

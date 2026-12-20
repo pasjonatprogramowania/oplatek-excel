@@ -188,6 +188,7 @@ fn template_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Template> {
         page_size,
         blocks,
         margins,
+        font_family: row.get(6)?,
         updated_at: row.get(4)?,
     })
 }
@@ -1040,7 +1041,7 @@ impl Db {
     pub fn list_templates(&self) -> Result<Vec<Template>, String> {
         let conn = self.lock();
         let mut stmt = conn
-            .prepare("SELECT id, name, page_size, blocks_json, updated_at, margins_json FROM templates ORDER BY rowid ASC")
+            .prepare("SELECT id, name, page_size, blocks_json, updated_at, margins_json, font_family FROM templates ORDER BY rowid ASC")
             .map_err(db_err)?;
         let rows = stmt.query_map([], template_from_row).map_err(db_err)?;
         let mut out = Vec::new();
@@ -1053,7 +1054,7 @@ impl Db {
     pub fn get_template(&self, id: &str) -> Result<Template, String> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id, name, page_size, blocks_json, updated_at, margins_json FROM templates WHERE id = ?1",
+            "SELECT id, name, page_size, blocks_json, updated_at, margins_json, font_family FROM templates WHERE id = ?1",
             params![id],
             template_from_row,
         )
@@ -1090,9 +1091,9 @@ impl Db {
             .map_err(|e| format!("Błąd zapisu marginesów szablonu: {e}"))?;
         let conn = self.lock();
         conn.execute(
-            "INSERT INTO templates (id, name, page_size, blocks_json, updated_at, margins_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, page_size = excluded.page_size, blocks_json = excluded.blocks_json, updated_at = excluded.updated_at, margins_json = excluded.margins_json",
-            params![template.id, template.name, page_size, blocks_json, template.updated_at, margins_json],
+            "INSERT INTO templates (id, name, page_size, blocks_json, updated_at, margins_json, font_family) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, page_size = excluded.page_size, blocks_json = excluded.blocks_json, updated_at = excluded.updated_at, margins_json = excluded.margins_json, font_family = excluded.font_family",
+            params![template.id, template.name, page_size, blocks_json, template.updated_at, margins_json, template.font_family],
         )
         .map_err(db_err)?;
         Ok(template)
@@ -1240,6 +1241,27 @@ fn run_migrations(conn: &mut Connection) -> Result<(), String> {
                 .map_err(db_err)?;
         }
         tx.execute_batch("PRAGMA user_version = 4;")
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+    }
+    if version < 5 {
+        // v5: rodzina czcionki dokumentu (templates.font_family).
+        let tx = conn.transaction().map_err(db_err)?;
+        // Idempotentnie: poprzedni proces mógł dodać kolumnę i przerwać przed zapisem wersji.
+        let has_font_family = {
+            let mut stmt = tx.prepare("PRAGMA table_info(templates)").map_err(db_err)?;
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(db_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            names.iter().any(|name| name == "font_family")
+        };
+        if !has_font_family {
+            tx.execute_batch("ALTER TABLE templates ADD COLUMN font_family TEXT;")
+                .map_err(db_err)?;
+        }
+        tx.execute_batch("PRAGMA user_version = 5;")
             .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
     }
@@ -1751,5 +1773,76 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].values.get("imie"), Some(&json!("Żaneta")));
         assert_eq!(db.list_templates().unwrap()[0].name, "Stary szablon");
+    }
+
+    #[test]
+    fn migration_v5_adds_font_family_without_losing_templates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v4.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tables (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE columns (
+                    id TEXT PRIMARY KEY,
+                    \"key\" TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    col_type TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    required INTEGER NOT NULL DEFAULT 0,
+                    formula TEXT,
+                    table_id TEXT NOT NULL DEFAULT 'default',
+                    UNIQUE(table_id, \"key\")
+                );
+                CREATE TABLE records (
+                    id TEXT PRIMARY KEY,
+                    values_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    table_id TEXT NOT NULL DEFAULT 'default'
+                );
+                CREATE TABLE signatures (
+                    id TEXT PRIMARY KEY,
+                    record_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+                    column_id TEXT NOT NULL REFERENCES columns(id) ON DELETE CASCADE,
+                    png_blob BLOB NOT NULL,
+                    signed_at TEXT NOT NULL,
+                    UNIQUE(record_id, column_id)
+                );
+                CREATE TABLE templates (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    page_size TEXT NOT NULL,
+                    blocks_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    margins_json TEXT
+                );
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO tables VALUES ('default', 'Opłatek', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z');
+                INSERT INTO templates VALUES ('t1', 'Stary szablon', 'a4', '[]', '2026-12-01T10:00:00Z', '{\"topMm\":10,\"bottomMm\":10,\"leftMm\":10,\"rightMm\":10}');
+                INSERT INTO settings VALUES ('session_token', 'stary-token');
+                PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let templates = db.list_templates().unwrap();
+        assert_eq!(templates.len(), 1);
+        assert_eq!(templates[0].name, "Stary szablon");
+        assert_eq!(templates[0].margins.top_mm, 10.0);
+        assert_eq!(templates[0].font_family, None);
+        // Zapis i odczyt wybranej czcionki w tej samej bazie.
+        let mut template = templates[0].clone();
+        template.font_family = Some("Lato".into());
+        db.save_template(template).unwrap();
+        assert_eq!(
+            db.list_templates().unwrap()[0].font_family.as_deref(),
+            Some("Lato")
+        );
     }
 }

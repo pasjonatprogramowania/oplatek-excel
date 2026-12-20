@@ -77,6 +77,11 @@ export const api = {
 		invoke<Template>("save_template", { template }),
 	deleteTemplate: (id: string) => invoke<void>("delete_template", { id }),
 
+	// Czcionki
+	listFontFamilies: () => invoke<string[]>("list_font_families"),
+	downloadFontFromUrl: (url: string) =>
+		invoke<string>("download_font_from_url", { url }),
+
 	// Połączenie
 	getConnectionInfo: () => invoke<ConnectionInfo>("get_connection_info"),
 	selectInterface: (ip: string) =>
