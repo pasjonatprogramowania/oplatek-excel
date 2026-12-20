@@ -5,13 +5,14 @@
 
 use std::collections::HashMap;
 
+use base64::Engine;
 use serde_json::{Map, Value};
 use typst::foundations::{Bytes, Dict, IntoValue};
 use typst_as_lib::TypstEngine;
 use typst_layout::PagedDocument;
 
 use crate::db::Db;
-use crate::models::{display_value, Align, Block, Column, ColumnType, PageSize, Template};
+use crate::models::{display_value, Align, Block, Column, ColumnType, Layer, PageSize, Template};
 
 static FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
 static FONT_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSans-Bold.ttf");
@@ -441,13 +442,141 @@ struct RenderContext<'a, 'b> {
 }
 
 impl RenderContext<'_, '_> {
-    fn register_image(&mut self, png: &[u8]) -> String {
-        let key = format!("sig_{}", self.input_counter);
+    /// Rejestruje bajty obrazu jako wejście Typst i zwraca klucz (\`sig_N\` / \`img_N\`).
+    fn register_input(&mut self, prefix: &str, bytes: &[u8]) -> String {
+        let key = format!("{prefix}_{}", self.input_counter);
         *self.input_counter += 1;
         self.inputs
-            .insert(key.clone().into(), Bytes::new(png.to_vec()).into_value());
+            .insert(key.clone().into(), Bytes::new(bytes.to_vec()).into_value());
         key
     }
+}
+
+/// Dekoduje data URL obrazu (PNG/JPEG) i sprawdza, czy nagłówek bajtów zgadza się z typem MIME.
+fn decode_image_data_url(source: &str) -> Option<Vec<u8>> {
+    let (header, payload) = source.trim().split_once(',')?;
+    let header = header.strip_prefix("data:")?;
+    let mut parts = header.split(';');
+    let mime = parts.next()?.trim().to_ascii_lowercase();
+    if !parts.any(|part| part.eq_ignore_ascii_case("base64")) {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .ok()?;
+    let matches = match mime.as_str() {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" | "image/jpg" => bytes.starts_with(b"\xff\xd8\xff"),
+        _ => false,
+    };
+    matches.then_some(bytes)
+}
+
+/// Szerokości kolumn Typst: podane mm normalizujemy do procentów szerokości tekstu.
+/// Niepełna lista szerokości jest ignorowana - wtedy każda kolumna dostaje \`1fr\`.
+fn table_columns(columns: usize, widths: &[f64]) -> String {
+    let usable: Vec<f64> = widths
+        .iter()
+        .take(columns)
+        .copied()
+        .map(|width| clamp_num(width, 0.0, 500.0, 0.0))
+        .collect();
+    let total: f64 = usable.iter().sum();
+    if usable.len() < columns || total <= 0.0 {
+        return vec!["1fr"; columns].join(", ");
+    }
+    usable
+        .iter()
+        .map(|width| format!("{:.2}%", width / total * 100.0))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Renderuje tabelę X-kolumnową: pierwszy wiersz jako nagłówek (Markdown + zmienne).
+#[allow(clippy::too_many_arguments)]
+fn render_table(
+    rows: &[Vec<String>],
+    column_widths_mm: &[f64],
+    header_background: Option<&str>,
+    border_color: Option<&str>,
+    border_width_pt: f64,
+    striped: bool,
+    cell_padding_pt: f64,
+    font_size_pt: f64,
+    ctx: &InlineContext<'_>,
+) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let header_fill = header_background.and_then(typst_hex_color);
+    let stroke_width = pt(clamp_num(border_width_pt, 0.0, 8.0, 0.5));
+    let stroke = match border_color.and_then(typst_hex_color) {
+        Some(hex) => format!("{stroke_width} + rgb(\"{hex}\")"),
+        None => format!("{stroke_width} + luma(150)"),
+    };
+    let mut cells = String::new();
+    // Nagłówek powtarza się, gdy tabela dzieli się na strony.
+    if let Some(header) = rows.first() {
+        cells.push_str("table.header(");
+        for column in 0..columns {
+            let rendered =
+                markdown_inline(header.get(column).map(String::as_str).unwrap_or(""), ctx);
+            let content = if rendered.trim().is_empty() {
+                String::new()
+            } else {
+                format!("#strong[{rendered}]")
+            };
+            match &header_fill {
+                Some(hex) => {
+                    cells.push_str(&format!("table.cell(fill: rgb(\"{hex}\"))[{content}], "))
+                }
+                None => cells.push_str(&format!("[{content}], ")),
+            }
+        }
+        cells.push_str("), ");
+    }
+    for (index, row) in rows.iter().skip(1).enumerate() {
+        let striped_row = striped && index % 2 == 1;
+        for column in 0..columns {
+            let rendered = markdown_inline(row.get(column).map(String::as_str).unwrap_or(""), ctx);
+            if striped_row {
+                cells.push_str(&format!("table.cell(fill: luma(245))[{rendered}], "));
+            } else {
+                cells.push_str(&format!("[{rendered}], "));
+            }
+        }
+    }
+    format!(
+        "#text(size: {})[#table(columns: ({}), stroke: {stroke}, inset: {}, align: left, {cells})]",
+        pt(clamp_num(font_size_pt, 6.0, 48.0, 11.0)),
+        table_columns(columns, column_widths_mm),
+        pt(clamp_num(cell_padding_pt, 0.0, 30.0, 5.0)),
+    )
+}
+
+/// Renderuje obraz z data URL; nieprawidłowe dane dają widoczną notkę zamiast błędu PDF.
+fn render_image(
+    source: &str,
+    width_mm: f64,
+    height_mm: Option<f64>,
+    keep_aspect: bool,
+    ctx: &mut RenderContext<'_, '_>,
+) -> String {
+    let Some(bytes) = decode_image_data_url(source) else {
+        return "#text(fill: rgb(\"#b91c1c\"))[Nieprawidłowy obraz]".to_string();
+    };
+    let key = ctx.register_input("img", &bytes);
+    let width = mm(clamp_num(width_mm, 5.0, 200.0, 70.0));
+    // Przy zachowaniu proporcji podajemy tylko szerokość; wysokość łamie proporcje.
+    let args = match (keep_aspect, height_mm) {
+        (false, Some(height)) => format!(
+            "width: {width}, height: {}",
+            mm(clamp_num(height, 5.0, 300.0, 70.0))
+        ),
+        _ => format!("width: {width}"),
+    };
+    format!("#image(inputs.at({}), {args})", typst_string(&key))
 }
 
 fn align_wrap(align: Align, body: &str) -> String {
@@ -483,7 +612,7 @@ fn render_signature_visual(
         }
     });
     if let Some(png) = blob {
-        let key = ctx.register_image(png);
+        let key = ctx.register_input("sig", png);
         lines.push(format!(
             "#image(inputs.at({}), width: {})",
             typst_string(&key),
@@ -543,6 +672,204 @@ struct DocumentPage<'a> {
     signatures: &'a HashMap<String, Vec<u8>>,
 }
 
+/// Renderuje pojedynczy blok szablonu do fragmentu źródła Typst.
+fn render_block(block: &Block, mut ctx: &mut RenderContext<'_, '_>) -> String {
+    match block {
+        Block::Markdown {
+            text,
+            align,
+            margin_top_mm,
+            margin_bottom_mm,
+            font_size_pt,
+            color,
+            line_height,
+            ..
+        } => {
+            let font = clamp_num(*font_size_pt, 6.0, 48.0, 11.0);
+            let inline_ctx = InlineContext {
+                columns_by_key: ctx.columns_by_key,
+                values: ctx.values,
+            };
+            let body = markdown_to_typst(text, &inline_ctx, font);
+            let body = if body.trim().is_empty() {
+                "[]".to_string()
+            } else {
+                let mut args = format!("size: {}", pt(font));
+                if let Some(hex) = color.as_deref().and_then(typst_hex_color) {
+                    args.push_str(&format!(", fill: rgb(\"{hex}\")"));
+                }
+                let leading = 0.65 * clamp_num(*line_height, 0.6, 2.5, 1.0);
+                format!("#text({args})[\n#set par(leading: {leading:.2}em)\n{body}\n]")
+            };
+            pad_wrap(
+                clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                &align_wrap(*align, &body),
+            )
+        }
+        Block::Variable {
+            column_id,
+            label,
+            align,
+            margin_top_mm,
+            margin_bottom_mm,
+            font_size_pt,
+            ..
+        } => {
+            let font = clamp_num(*font_size_pt, 6.0, 48.0, 11.0);
+            let value = column_id
+                .as_deref()
+                .and_then(|id| ctx.columns_by_id.get(id).copied())
+                .map(|col| display_value(col, ctx.values))
+                .unwrap_or_default();
+            let body = variable_body(label, &value, font);
+            pad_wrap(
+                clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                &align_wrap(*align, &body),
+            )
+        }
+        Block::Signature {
+            column_id,
+            caption,
+            align,
+            margin_top_mm,
+            margin_bottom_mm,
+            width_mm,
+            ..
+        } => {
+            let column = column_id
+                .as_deref()
+                .and_then(|id| ctx.columns_by_id.get(id).copied());
+            let width = clamp_num(*width_mm, 15.0, 160.0, 70.0);
+            let visual = render_signature_visual(column, caption, width, &mut ctx, 9.0);
+            pad_wrap(
+                clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                &align_wrap(*align, &visual),
+            )
+        }
+        Block::Spacer { height_mm, .. } => {
+            format!("#v({})", mm(clamp_num(*height_mm, 0.0, 250.0, 10.0)))
+        }
+        Block::Separator {
+            margin_top_mm,
+            margin_bottom_mm,
+            ..
+        } => {
+            let line = "#line(length: 100%, stroke: 0.5pt + luma(150))";
+            pad_wrap(
+                clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                &align_wrap(Align::Left, line),
+            )
+        }
+        Block::Columns2 {
+            left_column_id,
+            right_column_id,
+            left_caption,
+            right_caption,
+            margin_top_mm,
+            margin_bottom_mm,
+            font_size_pt,
+            ..
+        } => {
+            let font = clamp_num(*font_size_pt, 6.0, 36.0, 11.0);
+            let left = render_two_col_side(
+                left_column_id
+                    .as_deref()
+                    .and_then(|id| ctx.columns_by_id.get(id).copied()),
+                left_caption,
+                font,
+                &mut ctx,
+            );
+            let right = render_two_col_side(
+                right_column_id
+                    .as_deref()
+                    .and_then(|id| ctx.columns_by_id.get(id).copied()),
+                right_caption,
+                font,
+                &mut ctx,
+            );
+            let body = format!(
+                "#grid(columns: (1fr, 1fr), column-gutter: 12mm,\n[\n{left}\n],\n[\n{right}\n]\n)"
+            );
+            pad_wrap(
+                clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                &body,
+            )
+        }
+        Block::Table {
+            rows,
+            column_widths_mm,
+            header_background,
+            border_color,
+            border_width_pt,
+            striped,
+            cell_padding_pt,
+            font_size_pt,
+            align,
+            margin_top_mm,
+            margin_bottom_mm,
+            ..
+        } => {
+            let inline_ctx = InlineContext {
+                columns_by_key: ctx.columns_by_key,
+                values: ctx.values,
+            };
+            let table = render_table(
+                rows,
+                column_widths_mm,
+                header_background.as_deref(),
+                border_color.as_deref(),
+                *border_width_pt,
+                *striped,
+                *cell_padding_pt,
+                *font_size_pt,
+                &inline_ctx,
+            );
+            if table.is_empty() {
+                String::new()
+            } else {
+                pad_wrap(
+                    clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                    clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                    &align_wrap(*align, &table),
+                )
+            }
+        }
+        Block::Image {
+            source,
+            width_mm,
+            height_mm,
+            keep_aspect,
+            align,
+            margin_top_mm,
+            margin_bottom_mm,
+            ..
+        } => {
+            let image = render_image(source, *width_mm, *height_mm, *keep_aspect, ctx);
+            pad_wrap(
+                clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
+                clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
+                &align_wrap(*align, &image),
+            )
+        }
+        Block::Absolute {
+            x_mm, y_mm, child, ..
+        } => {
+            let inner = render_block(child, ctx);
+            format!(
+                "#place(dx: {}, dy: {})[{}]",
+                mm(clamp_num(*x_mm, -500.0, 500.0, 0.0)),
+                mm(clamp_num(*y_mm, -500.0, 500.0, 0.0)),
+                inner
+            )
+        }
+    }
+}
+
 /// Renderuje pojedynczy dokument PDF z szablonu i danych wiersza.
 ///
 /// `signatures`: mapa column_id -> bajty PNG podpisu.
@@ -588,135 +915,33 @@ fn render_pdf_pages(
             inputs: &mut inputs,
             input_counter: &mut input_counter,
         };
+        let mut below = String::new();
+        let mut above = String::new();
+        let mut flow = String::new();
         for block in &template.blocks {
-            let rendered = match block {
-                Block::Markdown {
-                    text,
-                    align,
-                    margin_top_mm,
-                    margin_bottom_mm,
-                    font_size_pt,
-                    color,
-                    line_height,
+            let rendered = render_block(block, &mut ctx);
+            if rendered.is_empty() {
+                continue;
+            }
+            // Warstwa Below ląduje przed treścią (pod tekstem), Above po niej (nad tekstem).
+            let target = match block {
+                Block::Absolute {
+                    layer: Layer::Below,
                     ..
-                } => {
-                    let font = clamp_num(*font_size_pt, 6.0, 48.0, 11.0);
-                    let inline_ctx = InlineContext {
-                        columns_by_key: ctx.columns_by_key,
-                        values: ctx.values,
-                    };
-                    let body = markdown_to_typst(text, &inline_ctx, font);
-                    let body = if body.trim().is_empty() {
-                        "[]".to_string()
-                    } else {
-                        let mut args = format!("size: {}", pt(font));
-                        if let Some(hex) = color.as_deref().and_then(typst_hex_color) {
-                            args.push_str(&format!(", fill: rgb(\"{hex}\")"));
-                        }
-                        let leading = 0.65 * clamp_num(*line_height, 0.6, 2.5, 1.0);
-                        format!("#text({args})[\n#set par(leading: {leading:.2}em)\n{body}\n]")
-                    };
-                    pad_wrap(
-                        clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                        clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                        &align_wrap(*align, &body),
-                    )
-                }
-                Block::Variable {
-                    column_id,
-                    label,
-                    align,
-                    margin_top_mm,
-                    margin_bottom_mm,
-                    font_size_pt,
+                } => &mut below,
+                Block::Absolute {
+                    layer: Layer::Above,
                     ..
-                } => {
-                    let font = clamp_num(*font_size_pt, 6.0, 48.0, 11.0);
-                    let value = column_id
-                        .as_deref()
-                        .and_then(|id| ctx.columns_by_id.get(id).copied())
-                        .map(|col| display_value(col, ctx.values))
-                        .unwrap_or_default();
-                    let body = variable_body(label, &value, font);
-                    pad_wrap(
-                        clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                        clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                        &align_wrap(*align, &body),
-                    )
-                }
-                Block::Signature {
-                    column_id,
-                    caption,
-                    align,
-                    margin_top_mm,
-                    margin_bottom_mm,
-                    width_mm,
-                    ..
-                } => {
-                    let column = column_id
-                        .as_deref()
-                        .and_then(|id| ctx.columns_by_id.get(id).copied());
-                    let width = clamp_num(*width_mm, 15.0, 160.0, 70.0);
-                    let visual = render_signature_visual(column, caption, width, &mut ctx, 9.0);
-                    pad_wrap(
-                        clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                        clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                        &align_wrap(*align, &visual),
-                    )
-                }
-                Block::Spacer { height_mm, .. } => {
-                    format!("#v({})", mm(clamp_num(*height_mm, 0.0, 250.0, 10.0)))
-                }
-                Block::Separator {
-                    margin_top_mm,
-                    margin_bottom_mm,
-                    ..
-                } => {
-                    let line = "#line(length: 100%, stroke: 0.5pt + luma(150))";
-                    pad_wrap(
-                        clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                        clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                        &align_wrap(Align::Left, line),
-                    )
-                }
-                Block::Columns2 {
-                    left_column_id,
-                    right_column_id,
-                    left_caption,
-                    right_caption,
-                    margin_top_mm,
-                    margin_bottom_mm,
-                    font_size_pt,
-                    ..
-                } => {
-                    let font = clamp_num(*font_size_pt, 6.0, 36.0, 11.0);
-                    let left = render_two_col_side(
-                        left_column_id
-                            .as_deref()
-                            .and_then(|id| ctx.columns_by_id.get(id).copied()),
-                        left_caption,
-                        font,
-                        &mut ctx,
-                    );
-                    let right = render_two_col_side(
-                        right_column_id
-                            .as_deref()
-                            .and_then(|id| ctx.columns_by_id.get(id).copied()),
-                        right_caption,
-                        font,
-                        &mut ctx,
-                    );
-                    let body = format!("#grid(columns: (1fr, 1fr), column-gutter: 12mm,\n[\n{left}\n],\n[\n{right}\n]\n)");
-                    pad_wrap(
-                        clamp_num(*margin_top_mm, 0.0, 80.0, 0.0),
-                        clamp_num(*margin_bottom_mm, 0.0, 80.0, 0.0),
-                        &body,
-                    )
-                }
+                } => &mut above,
+                _ => &mut flow,
             };
-            source.push_str(&rendered);
-            source.push_str("\n\n");
+            target.push_str(&rendered);
+            target.push_str("\n\n");
         }
+        // Kolejność malowania: warstwa Below, treść strony, warstwa Above.
+        source.push_str(&below);
+        source.push_str(&flow);
+        source.push_str(&above);
     }
 
     let engine = TypstEngine::builder()
@@ -779,7 +1004,7 @@ pub fn render_record_pdf(db: &Db, record_id: &str, template_id: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{default_columns, Align, Block, PageSize, Template};
+    use crate::models::{default_columns, Align, Block, Layer, PageSize, Template};
     use serde_json::json;
 
     fn sample_signature_png() -> Vec<u8> {
@@ -1097,5 +1322,198 @@ mod tests {
         )
         .expect("PDF z blokiem zmiennej");
         assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn pdf_table_block_with_polish_cells_and_variables() {
+        let mut template = sample_template();
+        template.blocks = vec![Block::Table {
+            id: "t1".into(),
+            rows: vec![
+                vec!["Imię".into(), "Nazwisko".into(), "Ilość".into()],
+                vec!["Żółć".into(), "Gęślą **{{imie}}**".into(), "{{ile}}".into()],
+                vec!["Łęcka".into(), "Jaźń".into(), "3".into()],
+            ],
+            column_widths_mm: vec![60.0, 70.0, 40.0],
+            header_background: Some("#e5e7eb".into()),
+            border_color: Some("#111827".into()),
+            border_width_pt: 0.5,
+            striped: true,
+            cell_padding_pt: 4.0,
+            font_size_pt: 10.0,
+            align: Align::Center,
+            margin_top_mm: 2.0,
+            margin_bottom_mm: 2.0,
+        }];
+        let pdf = render_pdf(
+            &template,
+            &default_columns(),
+            &sample_values(),
+            &HashMap::new(),
+        )
+        .expect("PDF z tabelą X-kolumnową");
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(pdf.len() > 3_000, "PDF tabeli nie powinien być pusty");
+    }
+
+    #[test]
+    fn pdf_image_block_from_png_data_url() {
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(sample_signature_png())
+        );
+        let mut template = sample_template();
+        template.blocks = vec![Block::Image {
+            id: "img1".into(),
+            source: data_url,
+            width_mm: 50.0,
+            height_mm: Some(20.0),
+            keep_aspect: false,
+            align: Align::Center,
+            margin_top_mm: 0.0,
+            margin_bottom_mm: 2.0,
+        }];
+        let pdf = render_pdf(
+            &template,
+            &default_columns(),
+            &sample_values(),
+            &HashMap::new(),
+        )
+        .expect("PDF z obrazem PNG");
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(pdf.len() > 2_000);
+
+        // Uszkodzony data URL nie wywraca renderowania.
+        template.blocks = vec![Block::Image {
+            id: "img2".into(),
+            source: "data:image/png;base64,AAAA".into(),
+            width_mm: 40.0,
+            height_mm: None,
+            keep_aspect: true,
+            align: Align::Left,
+            margin_top_mm: 0.0,
+            margin_bottom_mm: 0.0,
+        }];
+        let pdf = render_pdf(
+            &template,
+            &default_columns(),
+            &sample_values(),
+            &HashMap::new(),
+        )
+        .expect("PDF z nieprawidłowym obrazem");
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn pdf_absolute_blocks_in_below_and_above_layers() {
+        let child = |id: &str, text: &str| {
+            Box::new(Block::Markdown {
+                id: id.into(),
+                text: text.into(),
+                align: Align::Left,
+                margin_top_mm: 0.0,
+                margin_bottom_mm: 0.0,
+                font_size_pt: 11.0,
+                color: None,
+                line_height: 1.0,
+            })
+        };
+        let mut template = sample_template();
+        template.blocks = vec![
+            Block::Absolute {
+                id: "warstwa-dolna".into(),
+                x_mm: 10.0,
+                y_mm: 15.0,
+                layer: Layer::Below,
+                child: child("dolna", "Pod tekstem: **Żółć**"),
+            },
+            Block::Markdown {
+                id: "tresc".into(),
+                text: "Treść strony".into(),
+                align: Align::Left,
+                margin_top_mm: 0.0,
+                margin_bottom_mm: 0.0,
+                font_size_pt: 11.0,
+                color: None,
+                line_height: 1.0,
+            },
+            Block::Absolute {
+                id: "warstwa-gorna".into(),
+                x_mm: 20.0,
+                y_mm: 240.0,
+                layer: Layer::Above,
+                child: child("gorna", "Nad tekstem: {{nazwisko}}"),
+            },
+        ];
+        let pdf = render_pdf(
+            &template,
+            &default_columns(),
+            &sample_values(),
+            &HashMap::new(),
+        )
+        .expect("PDF z elementami Absolute");
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(pdf.len() > 3_000);
+    }
+
+    #[test]
+    fn old_template_json_deserializes_with_defaults() {
+        let legacy = json!({
+            "name": "Stary szablon",
+            "pageSize": "a4",
+            "blocks": [
+                { "kind": "markdown", "id": "m1", "text": "Stara treść" },
+                { "kind": "table", "id": "t1", "rows": [["A", "B"], ["1", "2"]] },
+                { "kind": "image", "id": "i1", "source": "" },
+                {
+                    "kind": "absolute",
+                    "id": "a1",
+                    "child": { "kind": "markdown", "id": "m2", "text": "Dziecko" }
+                }
+            ]
+        });
+        let template: Template = serde_json::from_value(legacy).expect("stary JSON szablonu");
+        assert_eq!(template.page_size, PageSize::A4);
+        assert_eq!(template.blocks.len(), 4);
+        match &template.blocks[1] {
+            Block::Table {
+                column_widths_mm,
+                border_width_pt,
+                striped,
+                cell_padding_pt,
+                font_size_pt,
+                ..
+            } => {
+                assert!(column_widths_mm.is_empty());
+                assert_eq!(*border_width_pt, 0.5);
+                assert!(!striped);
+                assert_eq!(*cell_padding_pt, 5.0);
+                assert_eq!(*font_size_pt, 11.0);
+            }
+            other => panic!("oczekiwano tabeli, jest: {other:?}"),
+        }
+        match &template.blocks[2] {
+            Block::Image {
+                width_mm,
+                height_mm,
+                keep_aspect,
+                ..
+            } => {
+                assert_eq!(*width_mm, 70.0);
+                assert!(height_mm.is_none());
+                assert!(*keep_aspect);
+            }
+            other => panic!("oczekiwano obrazu, jest: {other:?}"),
+        }
+        match &template.blocks[3] {
+            Block::Absolute {
+                x_mm, y_mm, layer, ..
+            } => {
+                assert_eq!(*x_mm, 0.0);
+                assert_eq!(*y_mm, 0.0);
+                assert_eq!(*layer, Layer::Above);
+            }
+            other => panic!("oczekiwano absolute, jest: {other:?}"),
+        }
     }
 }

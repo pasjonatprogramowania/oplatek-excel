@@ -95,6 +95,17 @@ pub enum Align {
     Right,
 }
 
+/// Warstwa elementu swobodnie pozycjonowanego względem treści strony.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Layer {
+    /// Nad treścią dokumentu (rysowany po tekście).
+    #[default]
+    Above,
+    /// Pod treścią dokumentu (rysowany przed tekstem).
+    Below,
+}
+
 fn default_font_size() -> f64 {
     11.0
 }
@@ -109,6 +120,22 @@ fn default_spacer_height() -> f64 {
 
 fn default_line_height() -> f64 {
     1.0
+}
+
+fn default_border_width() -> f64 {
+    0.5
+}
+
+fn default_cell_padding() -> f64 {
+    5.0
+}
+
+fn default_image_width() -> f64 {
+    70.0
+}
+
+fn default_keep_aspect() -> bool {
+    true
 }
 
 /// Blok szablonu dokumentu (kreator drag & drop).
@@ -197,9 +224,74 @@ pub enum Block {
         #[serde(default = "default_font_size")]
         font_size_pt: f64,
     },
+    /// Tabela X-kolumnowa. Pierwszy wiersz to nagłówek, komórki obsługują Markdown i \`{{zmienne}}\`.
+    Table {
+        id: String,
+        /// Wiersze tabeli (pierwszy wiersz = nagłówek).
+        #[serde(default)]
+        rows: Vec<Vec<String>>,
+        /// Szerokości kolumn w mm (pusta = równe szerokości).
+        #[serde(default)]
+        column_widths_mm: Vec<f64>,
+        /// Tło nagłówka \`#rrggbb\` (brak = bez wypełnienia).
+        #[serde(default)]
+        header_background: Option<String>,
+        /// Kolor obramowania \`#rrggbb\` (brak = domyślna szarość).
+        #[serde(default)]
+        border_color: Option<String>,
+        #[serde(default = "default_border_width")]
+        border_width_pt: f64,
+        /// Naprzemienne tło wierszy danych.
+        #[serde(default)]
+        striped: bool,
+        #[serde(default = "default_cell_padding")]
+        cell_padding_pt: f64,
+        #[serde(default = "default_font_size")]
+        font_size_pt: f64,
+        #[serde(default)]
+        align: Align,
+        #[serde(default)]
+        margin_top_mm: f64,
+        #[serde(default)]
+        margin_bottom_mm: f64,
+    },
+    /// Obraz wgrywany z komputera (data URL PNG/JPEG).
+    Image {
+        id: String,
+        /// \`data:image/png;base64,...\` albo \`data:image/jpeg;base64,...\`.
+        #[serde(default)]
+        source: String,
+        #[serde(default = "default_image_width")]
+        width_mm: f64,
+        /// Wysokość w mm (brak = zachowaj proporcje szerokości).
+        #[serde(default)]
+        height_mm: Option<f64>,
+        #[serde(default = "default_keep_aspect")]
+        keep_aspect: bool,
+        #[serde(default)]
+        align: Align,
+        #[serde(default)]
+        margin_top_mm: f64,
+        #[serde(default)]
+        margin_bottom_mm: f64,
+    },
+    /// Element swobodnie pozycjonowany względem treści strony (warstwa pod lub nad tekstem).
+    Absolute {
+        id: String,
+        #[serde(default)]
+        x_mm: f64,
+        #[serde(default)]
+        y_mm: f64,
+        #[serde(default)]
+        layer: Layer,
+        /// Zawartość elementu (dowolny blok).
+        child: Box<Block>,
+    },
 }
 
 impl Block {
+    /// Identyfikator bloku. Dla \`Absolute\` zwracamy id samego bloku (nie id dziecka),
+    /// bo element pozycjonowany jest adresowany niezależnie od swojej zawartości.
     pub fn id(&self) -> &str {
         match self {
             Block::Markdown { id, .. }
@@ -207,7 +299,10 @@ impl Block {
             | Block::Signature { id, .. }
             | Block::Spacer { id, .. }
             | Block::Separator { id, .. }
-            | Block::Columns2 { id, .. } => id,
+            | Block::Columns2 { id, .. }
+            | Block::Table { id, .. }
+            | Block::Image { id, .. }
+            | Block::Absolute { id, .. } => id,
         }
     }
 }

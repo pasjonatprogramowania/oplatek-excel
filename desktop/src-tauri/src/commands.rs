@@ -9,7 +9,7 @@ use tauri::State;
 
 use crate::db::Db;
 use crate::import_export::{self, ColumnMapping, ExportSummary, ImportPreview, ImportSummary};
-use crate::models::{Column, ColumnType, Record, Template};
+use crate::models::{Column, ColumnType, Record, Table, Template};
 use crate::pairing::{build_pairing_info, NetworkInterface, PairingInfo};
 use crate::pdf;
 use crate::ws::{PendingRequestInfo, ServerContext, TabletStatus};
@@ -150,6 +150,43 @@ pub async fn request_signature(
 #[tauri::command]
 pub async fn cancel_signature_request(state: State<'_, AppState>) -> Result<bool, String> {
     server_context(state.inner())?.hub.cancel_pending(None)
+}
+
+// ---------- Tabele (katalogi) ----------
+
+#[tauri::command]
+pub async fn list_tables(state: State<'_, AppState>) -> Result<Vec<Table>, String> {
+    state.db.list_tables()
+}
+
+/// Identyfikator aktywnej tabeli (do przywrócenia wyboru w UI).
+#[tauri::command]
+pub async fn get_active_table_id(state: State<'_, AppState>) -> Result<String, String> {
+    state.db.active_table_id()
+}
+
+#[tauri::command]
+pub async fn create_table(name: String, state: State<'_, AppState>) -> Result<Table, String> {
+    state.db.create_table(&name)
+}
+
+#[tauri::command]
+pub async fn rename_table(
+    id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<Table, String> {
+    state.db.rename_table(&id, &name)
+}
+
+#[tauri::command]
+pub async fn delete_table(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.db.delete_table(&id)
+}
+
+#[tauri::command]
+pub async fn set_active_table(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.db.set_active_table(&id)
 }
 
 // ---------- Kolumny ----------

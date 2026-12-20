@@ -9,12 +9,22 @@ import type {
 	ImportSummary,
 	PendingRequestInfo,
 	RecordRow,
+	Table,
 	TabletStatus,
 	Template,
 } from "./types";
 
 /** Typowane wywołania komend Tauri (backend Rust). */
 export const api = {
+	// Tabele (katalogi)
+	listTables: () => invoke<Table[]>("list_tables"),
+	getActiveTableId: () => invoke<string>("get_active_table_id"),
+	createTable: (name: string) => invoke<Table>("create_table", { name }),
+	renameTable: (id: string, name: string) =>
+		invoke<Table>("rename_table", { id, name }),
+	deleteTable: (id: string) => invoke<void>("delete_table", { id }),
+	setActiveTable: (id: string) => invoke<void>("set_active_table", { id }),
+
 	// Kolumny
 	getColumns: () => invoke<Column[]>("get_columns"),
 	addColumn: (

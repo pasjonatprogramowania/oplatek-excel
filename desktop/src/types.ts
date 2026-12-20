@@ -13,6 +13,14 @@ export interface Column {
 	formula: string | null;
 }
 
+/** Katalog danych (tabela) - wiele niezależnych tabel w jednej bazie. */
+export interface Table {
+	id: string;
+	name: string;
+	createdAt: string;
+	updatedAt: string;
+}
+
 export interface SignatureInfo {
 	recordId: string;
 	columnId: string;

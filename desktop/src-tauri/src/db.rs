@@ -55,7 +55,9 @@ fn validate_table_name(name: &str) -> Result<String, String> {
         return Err("Nazwa tabeli nie może być pusta.".into());
     }
     if trimmed.chars().count() > MAX_TABLE_NAME_CHARS {
-        return Err(format!("Nazwa tabeli może mieć maksymalnie {MAX_TABLE_NAME_CHARS} znaków."));
+        return Err(format!(
+            "Nazwa tabeli może mieć maksymalnie {MAX_TABLE_NAME_CHARS} znaków."
+        ));
     }
     Ok(trimmed.to_string())
 }
@@ -321,23 +323,40 @@ impl Db {
 
     fn active_table_id_conn(conn: &Connection) -> Result<String, String> {
         if let Some(id) = conn
-            .query_row("SELECT value FROM settings WHERE key = 'active_table_id'", [], |r| r.get::<_, String>(0))
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'active_table_id'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
             .optional()
             .map_err(db_err)?
         {
             let exists: bool = conn
-                .query_row("SELECT EXISTS(SELECT 1 FROM tables WHERE id = ?1)", params![id], |r| r.get(0))
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tables WHERE id = ?1)",
+                    params![id],
+                    |r| r.get(0),
+                )
                 .map_err(db_err)?;
             if exists {
                 return Ok(id);
             }
         }
-        conn.query_row("SELECT id FROM tables ORDER BY created_at ASC, rowid ASC LIMIT 1", [], |r| r.get(0))
-            .map_err(db_err)
+        conn.query_row(
+            "SELECT id FROM tables ORDER BY created_at ASC, rowid ASC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_err)
     }
 
     fn table_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Table> {
-        Ok(Table { id: row.get(0)?, name: row.get(1)?, created_at: row.get(2)?, updated_at: row.get(3)? })
+        Ok(Table {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            created_at: row.get(2)?,
+            updated_at: row.get(3)?,
+        })
     }
 
     pub fn active_table_id(&self) -> Result<String, String> {
@@ -348,7 +367,11 @@ impl Db {
     pub fn set_active_table(&self, id: &str) -> Result<(), String> {
         let conn = self.lock();
         let exists: bool = conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM tables WHERE id = ?1)", params![id], |r| r.get(0))
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tables WHERE id = ?1)",
+                params![id],
+                |r| r.get(0),
+            )
             .map_err(db_err)?;
         if !exists {
             return Err("Nie znaleziono tabeli o podanym identyfikatorze.".into());
@@ -379,7 +402,12 @@ impl Db {
         let name = validate_table_name(name)?;
         let mut conn = self.lock();
         let now = now_iso();
-        let table = Table { id: Uuid::new_v4().to_string(), name, created_at: now.clone(), updated_at: now };
+        let table = Table {
+            id: Uuid::new_v4().to_string(),
+            name,
+            created_at: now.clone(),
+            updated_at: now,
+        };
         let tx = conn.transaction().map_err(db_err)?;
         tx.execute(
             "INSERT INTO tables (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
@@ -401,33 +429,53 @@ impl Db {
         let name = validate_table_name(name)?;
         let conn = self.lock();
         let changed = conn
-            .execute("UPDATE tables SET name = ?1, updated_at = ?2 WHERE id = ?3", params![name, now_iso(), id])
+            .execute(
+                "UPDATE tables SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                params![name, now_iso(), id],
+            )
             .map_err(db_err)?;
         if changed == 0 {
             return Err("Nie znaleziono tabeli o podanym identyfikatorze.".into());
         }
-        conn.query_row("SELECT id, name, created_at, updated_at FROM tables WHERE id = ?1", params![id], Self::table_from_row)
-            .map_err(db_err)
+        conn.query_row(
+            "SELECT id, name, created_at, updated_at FROM tables WHERE id = ?1",
+            params![id],
+            Self::table_from_row,
+        )
+        .map_err(db_err)
     }
 
     pub fn delete_table(&self, id: &str) -> Result<(), String> {
         let mut conn = self.lock();
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM tables", [], |r| r.get(0)).map_err(db_err)?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tables", [], |r| r.get(0))
+            .map_err(db_err)?;
         if count <= 1 {
             return Err("Nie można usunąć jedynej tabeli.".into());
         }
         let exists: bool = conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM tables WHERE id = ?1)", params![id], |r| r.get(0))
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tables WHERE id = ?1)",
+                params![id],
+                |r| r.get(0),
+            )
             .map_err(db_err)?;
         if !exists {
             return Err("Nie znaleziono tabeli o podanym identyfikatorze.".into());
         }
         let tx = conn.transaction().map_err(db_err)?;
         tx.execute("DELETE FROM signatures WHERE record_id IN (SELECT id FROM records WHERE table_id = ?1)", params![id]).map_err(db_err)?;
-        tx.execute("DELETE FROM records WHERE table_id = ?1", params![id]).map_err(db_err)?;
-        tx.execute("DELETE FROM columns WHERE table_id = ?1", params![id]).map_err(db_err)?;
-        tx.execute("DELETE FROM tables WHERE id = ?1", params![id]).map_err(db_err)?;
-        tx.execute("DELETE FROM settings WHERE key = 'active_table_id' AND value = ?1", params![id]).map_err(db_err)?;
+        tx.execute("DELETE FROM records WHERE table_id = ?1", params![id])
+            .map_err(db_err)?;
+        tx.execute("DELETE FROM columns WHERE table_id = ?1", params![id])
+            .map_err(db_err)?;
+        tx.execute("DELETE FROM tables WHERE id = ?1", params![id])
+            .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM settings WHERE key = 'active_table_id' AND value = ?1",
+            params![id],
+        )
+        .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(())
     }
@@ -436,14 +484,17 @@ impl Db {
 
     pub fn list_columns(&self) -> Result<Vec<Column>, String> {
         let conn = self.lock();
-        Self::load_columns(&conn)
+        let table_id = Self::active_table_id_conn(&conn)?;
+        Self::load_columns(&conn, &table_id)
     }
 
-    fn load_columns(conn: &Connection) -> Result<Vec<Column>, String> {
+    fn load_columns(conn: &Connection, table_id: &str) -> Result<Vec<Column>, String> {
         let mut stmt = conn
-            .prepare("SELECT id, \"key\", label, col_type, position, required, formula, table_id FROM columns ORDER BY position ASC, rowid ASC")
+            .prepare("SELECT id, \"key\", label, col_type, position, required, formula, table_id FROM columns WHERE table_id = ?1 ORDER BY position ASC, rowid ASC")
             .map_err(db_err)?;
-        let rows = stmt.query_map([], column_from_row).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![table_id], column_from_row)
+            .map_err(db_err)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row.map_err(db_err)?);
@@ -476,10 +527,10 @@ impl Db {
         let table_id = Self::active_table_id_conn(&conn)?;
         let existing_keys: Vec<String> = {
             let mut stmt = conn
-                .prepare("SELECT \"key\" FROM columns")
+                .prepare("SELECT \"key\" FROM columns WHERE table_id = ?1")
                 .map_err(db_err)?;
             let rows = stmt
-                .query_map([], |r| r.get::<_, String>(0))
+                .query_map(params![table_id], |r| r.get::<_, String>(0))
                 .map_err(db_err)?;
             let mut keys = Vec::new();
             for row in rows {
@@ -496,8 +547,8 @@ impl Db {
         }
         let next_position: i64 = conn
             .query_row(
-                "SELECT COALESCE(MAX(position), -1) + 1 FROM columns",
-                [],
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM columns WHERE table_id = ?1",
+                params![table_id],
                 |r| r.get(0),
             )
             .map_err(db_err)?;
@@ -571,10 +622,13 @@ impl Db {
 
     pub fn reorder_columns(&self, ids: &[String]) -> Result<Vec<Column>, String> {
         let mut conn = self.lock();
+        let table_id = Self::active_table_id_conn(&conn)?;
         let current: Vec<String> = {
-            let mut stmt = conn.prepare("SELECT id FROM columns").map_err(db_err)?;
+            let mut stmt = conn
+                .prepare("SELECT id FROM columns WHERE table_id = ?1")
+                .map_err(db_err)?;
             let rows = stmt
-                .query_map([], |r| r.get::<_, String>(0))
+                .query_map(params![table_id], |r| r.get::<_, String>(0))
                 .map_err(db_err)?;
             let mut ids = Vec::new();
             for row in rows {
@@ -664,23 +718,34 @@ impl Db {
         })
     }
 
+    /// Zwraca wiersz z dowolnej tabeli; formuły liczą się w obrębie tabeli tego wiersza.
     pub fn get_record(&self, id: &str) -> Result<Record, String> {
         let conn = self.lock();
         let mut record = Self::load_record(&conn, id)?;
-        let columns = Self::load_columns(&conn)?;
+        let table_id: String = conn
+            .query_row(
+                "SELECT table_id FROM records WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let columns = Self::load_columns(&conn, &table_id)?;
         if columns.iter().any(|c| c.col_type == ColumnType::Formula) {
-            let all_rows = Self::load_all_values(&conn)?;
+            let all_rows = Self::load_all_values(&conn, &table_id)?;
             apply_formulas(&columns, &all_rows, &mut record.values);
         }
         Ok(record)
     }
 
-    fn load_all_values(conn: &Connection) -> Result<Vec<Map<String, Value>>, String> {
+    fn load_all_values(
+        conn: &Connection,
+        table_id: &str,
+    ) -> Result<Vec<Map<String, Value>>, String> {
         let mut stmt = conn
-            .prepare("SELECT values_json FROM records ORDER BY rowid ASC")
+            .prepare("SELECT values_json FROM records WHERE table_id = ?1 ORDER BY rowid ASC")
             .map_err(db_err)?;
         let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))
+            .query_map(params![table_id], |r| r.get::<_, String>(0))
             .map_err(db_err)?;
         let mut out = Vec::new();
         for row in rows {
@@ -691,14 +756,19 @@ impl Db {
 
     pub fn list_records(&self) -> Result<Vec<Record>, String> {
         let conn = self.lock();
+        let table_id = Self::active_table_id_conn(&conn)?;
         let mut signatures: HashMap<String, HashMap<String, SignatureInfo>> = HashMap::new();
         {
             let engine = base64::engine::general_purpose::STANDARD;
             let mut stmt = conn
-                .prepare("SELECT record_id, column_id, png_blob, signed_at FROM signatures")
+                .prepare(
+                    "SELECT s.record_id, s.column_id, s.png_blob, s.signed_at
+                     FROM signatures s JOIN records r ON r.id = s.record_id
+                     WHERE r.table_id = ?1",
+                )
                 .map_err(db_err)?;
             let rows = stmt
-                .query_map([], |r| {
+                .query_map(params![table_id], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
@@ -723,11 +793,11 @@ impl Db {
         }
         let mut stmt = conn
             .prepare(
-                "SELECT id, values_json, created_at, updated_at FROM records ORDER BY rowid ASC",
+                "SELECT id, values_json, created_at, updated_at FROM records WHERE table_id = ?1 ORDER BY rowid ASC",
             )
             .map_err(db_err)?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![table_id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -749,7 +819,7 @@ impl Db {
             });
         }
         drop(stmt);
-        let columns = Self::load_columns(&conn)?;
+        let columns = Self::load_columns(&conn, &table_id)?;
         if columns.iter().any(|c| c.col_type == ColumnType::Formula) {
             let all_rows: Vec<Map<String, Value>> =
                 out.iter().map(|record| record.values.clone()).collect();
@@ -804,14 +874,15 @@ impl Db {
                 }
             }
         }
+        let table_id = self.active_table_id()?;
         let id = Uuid::new_v4().to_string();
         let now = now_iso();
         let values_json = serde_json::to_string(&Value::Object(clean))
             .map_err(|e| format!("Błąd zapisu wiersza: {e}"))?;
         let conn = self.lock();
         conn.execute(
-            "INSERT INTO records (id, values_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, values_json, now, now],
+            "INSERT INTO records (id, table_id, values_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, table_id, values_json, now, now],
         )
         .map_err(db_err)?;
         Self::load_record(&conn, &id)
@@ -904,9 +975,16 @@ impl Db {
         Ok(changed > 0)
     }
 
+    /// Czyści podpisy wyłącznie w aktywnej tabeli.
     pub fn clear_all_signatures(&self) -> Result<usize, String> {
         let conn = self.lock();
-        let changed = conn.execute("DELETE FROM signatures", []).map_err(db_err)?;
+        let table_id = Self::active_table_id_conn(&conn)?;
+        let changed = conn
+            .execute(
+                "DELETE FROM signatures WHERE record_id IN (SELECT id FROM records WHERE table_id = ?1)",
+                params![table_id],
+            )
+            .map_err(db_err)?;
         Ok(changed)
     }
 
@@ -1098,7 +1176,8 @@ fn run_migrations(conn: &mut Connection) -> Result<(), String> {
     }
     if version < 3 {
         // v3: wiele tabel (katalogów) - tables, table_id w records i columns.
-        conn.execute_batch("PRAGMA foreign_keys = OFF;").map_err(db_err)?;
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(db_err)?;
         conn.execute_batch(
             "BEGIN;
              CREATE TABLE IF NOT EXISTS tables (
@@ -1132,7 +1211,8 @@ fn run_migrations(conn: &mut Connection) -> Result<(), String> {
              COMMIT;",
         )
         .map_err(db_err)?;
-        conn.execute_batch("PRAGMA foreign_keys = ON;").map_err(db_err)?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(db_err)?;
     }
     Ok(())
 }
@@ -1439,10 +1519,14 @@ mod tests {
         let second = db.create_table("Wydanie 2").unwrap();
         assert_eq!(second.name, "Wydanie 2");
         assert_eq!(db.list_tables().unwrap().len(), 2);
+        // Lista kolumn jest zakresowana do aktywnej tabeli.
         let columns = db.list_columns().unwrap();
-        assert!(columns.iter().any(|c| c.table_id == second.id));
+        assert!(columns.iter().all(|c| c.table_id == default_id));
         db.set_active_table(&second.id).unwrap();
         assert_eq!(db.active_table_id().unwrap(), second.id);
+        let columns = db.list_columns().unwrap();
+        assert!(!columns.is_empty());
+        assert!(columns.iter().all(|c| c.table_id == second.id));
         let renamed = db.rename_table(&second.id, "  Nowa nazwa  ").unwrap();
         assert_eq!(renamed.name, "Nowa nazwa");
         assert!(db.rename_table(&second.id, "   ").is_err());
@@ -1450,6 +1534,128 @@ mod tests {
         db.set_active_table(&default_id).unwrap();
         db.delete_table(&second.id).unwrap();
         assert!(db.delete_table(&default_id).is_err());
+    }
+
+    #[test]
+    fn tables_isolate_columns_records_signatures_and_formulas() {
+        let db = Db::open_in_memory().unwrap();
+        let first_id = db.active_table_id().unwrap();
+        let second = db.create_table("Drugi katalog").unwrap();
+
+        // Wiersz w pierwszej tabeli.
+        let first_rec = db
+            .create_record(
+                Some([("ile".to_string(), json!(2))].into_iter().collect()),
+                false,
+            )
+            .unwrap();
+
+        // Wiersz w drugiej tabeli (kolumny mają nowe identyfikatory, wspólny klucz „ile").
+        db.set_active_table(&second.id).unwrap();
+        let second_ile = db
+            .list_columns()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.key == "ile")
+            .unwrap()
+            .id;
+        let second_rec = db
+            .create_record(Some([(second_ile, json!(3))].into_iter().collect()), false)
+            .unwrap();
+
+        // Kolumny i wiersze nie przeciekają między tabelami.
+        let second_columns = db.list_columns().unwrap();
+        assert!(second_columns.iter().all(|c| c.table_id == second.id));
+        let second_records = db.list_records().unwrap();
+        assert_eq!(second_records.len(), 1);
+        assert_eq!(second_records[0].id, second_rec.id);
+
+        db.set_active_table(&first_id).unwrap();
+        let first_columns = db.list_columns().unwrap();
+        assert!(first_columns.iter().all(|c| c.table_id == first_id));
+        let first_records = db.list_records().unwrap();
+        assert_eq!(first_records.len(), 1);
+        assert_eq!(first_records[0].id, first_rec.id);
+
+        // Formuła SUM liczy tylko wiersze swojej tabeli.
+        let first_sum = db
+            .add_column(
+                "Suma",
+                ColumnType::Formula,
+                false,
+                Some("SUM({{ile}})".into()),
+            )
+            .unwrap();
+        db.set_active_table(&second.id).unwrap();
+        let second_sum = db
+            .add_column(
+                "Suma",
+                ColumnType::Formula,
+                false,
+                Some("SUM({{ile}})".into()),
+            )
+            .unwrap();
+        assert_eq!(second_sum.position, 5);
+        assert_eq!(
+            db.list_records().unwrap()[0].values.get(&second_sum.id),
+            Some(&json!(3))
+        );
+        // get_record działa dla wiersza z nieaktywnej tabeli i liczy w obrębie jego tabeli.
+        db.set_active_table(&first_id).unwrap();
+        assert_eq!(first_sum.position, 5);
+        let other = db.get_record(&second_rec.id).unwrap();
+        assert_eq!(other.values.get(&second_sum.id), Some(&json!(3)));
+        assert_eq!(other.values.get(&first_sum.id), None);
+        assert_eq!(
+            db.list_records().unwrap()[0].values.get(&first_sum.id),
+            Some(&json!(2))
+        );
+
+        // Zmiana kolejności kolumn działa tylko w obrębie aktywnej tabeli.
+        let first_column_ids: Vec<String> = db
+            .list_columns()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        db.set_active_table(&second.id).unwrap();
+        assert!(db.reorder_columns(&first_column_ids).is_err());
+
+        // Podpisy są przypisane do wierszy swojej tabeli.
+        let first_sig_col = db
+            .list_columns()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.col_type == ColumnType::Signature)
+            .unwrap();
+        db.save_signature(
+            &first_rec.id,
+            &first_sig_col.id,
+            &sample_png(),
+            "2026-12-19T14:30:00Z",
+        )
+        .unwrap();
+        db.set_active_table(&second.id).unwrap();
+        let second_sig_col = db
+            .list_columns()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.col_type == ColumnType::Signature)
+            .unwrap();
+        db.save_signature(
+            &second_rec.id,
+            &second_sig_col.id,
+            &sample_png(),
+            "2026-12-19T14:31:00Z",
+        )
+        .unwrap();
+        assert!(db.list_records().unwrap()[0]
+            .signatures
+            .contains_key(&second_sig_col.id));
+        // Czyszczenie podpisów obejmuje tylko aktywną tabelę.
+        assert_eq!(db.clear_all_signatures().unwrap(), 1);
+        assert!(db.get_record(&second_rec.id).unwrap().signatures.is_empty());
+        assert!(!db.get_record(&first_rec.id).unwrap().signatures.is_empty());
     }
     #[test]
     fn migration_v2_to_v3_keeps_existing_data() {
