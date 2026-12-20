@@ -12,12 +12,13 @@ use uuid::Uuid;
 
 use crate::models::{
     default_columns, default_template, slugify_label, Block, Column, ColumnType, PageSize, Record,
-    SignatureInfo, Template,
+    SignatureInfo, Table, Template,
 };
 
 pub const MAX_LABEL_CHARS: usize = 80;
 pub const MAX_TEMPLATE_BLOCKS: usize = 200;
 pub const MAX_FORMULA_CHARS: usize = 500;
+pub const MAX_TABLE_NAME_CHARS: usize = 80;
 
 /// Data i czas w formacie RFC 3339 (UTC).
 pub fn now_iso() -> String {
@@ -48,6 +49,16 @@ fn validate_label(label: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+fn validate_table_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Nazwa tabeli nie może być pusta.".into());
+    }
+    if trimmed.chars().count() > MAX_TABLE_NAME_CHARS {
+        return Err(format!("Nazwa tabeli może mieć maksymalnie {MAX_TABLE_NAME_CHARS} znaków."));
+    }
+    Ok(trimmed.to_string())
+}
 fn validate_formula(formula: Option<String>) -> Result<Option<String>, String> {
     match formula {
         None => Ok(None),
@@ -133,6 +144,7 @@ fn column_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Column> {
         position: row.get(4)?,
         required: row.get::<_, i64>(5)? != 0,
         formula: row.get(6)?,
+        table_id: row.get(7)?,
     })
 }
 
@@ -230,6 +242,7 @@ impl Db {
         if seeded.is_some() {
             return Ok(());
         }
+        let table_id = Self::active_table_id_conn(&conn)?;
         let tx = conn.transaction().map_err(db_err)?;
         let columns_count: i64 = tx
             .query_row("SELECT COUNT(*) FROM columns", [], |r| r.get(0))
@@ -237,8 +250,8 @@ impl Db {
         if columns_count == 0 {
             for col in default_columns() {
                 tx.execute(
-                    "INSERT INTO columns (id, \"key\", label, col_type, position, required) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![col.id, col.key, col.label, col.col_type.as_str(), col.position, col.required as i64],
+                    "INSERT INTO columns (id, \"key\", label, col_type, position, required, formula, table_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![col.id, col.key, col.label, col.col_type.as_str(), col.position, col.required as i64, col.formula, table_id],
                 )
                 .map_err(db_err)?;
             }
@@ -304,6 +317,121 @@ impl Db {
         Ok(token)
     }
 
+    // ---------- Tabele (katalogi) ----------
+
+    fn active_table_id_conn(conn: &Connection) -> Result<String, String> {
+        if let Some(id) = conn
+            .query_row("SELECT value FROM settings WHERE key = 'active_table_id'", [], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(db_err)?
+        {
+            let exists: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM tables WHERE id = ?1)", params![id], |r| r.get(0))
+                .map_err(db_err)?;
+            if exists {
+                return Ok(id);
+            }
+        }
+        conn.query_row("SELECT id FROM tables ORDER BY created_at ASC, rowid ASC LIMIT 1", [], |r| r.get(0))
+            .map_err(db_err)
+    }
+
+    fn table_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Table> {
+        Ok(Table { id: row.get(0)?, name: row.get(1)?, created_at: row.get(2)?, updated_at: row.get(3)? })
+    }
+
+    pub fn active_table_id(&self) -> Result<String, String> {
+        let conn = self.lock();
+        Self::active_table_id_conn(&conn)
+    }
+
+    pub fn set_active_table(&self, id: &str) -> Result<(), String> {
+        let conn = self.lock();
+        let exists: bool = conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM tables WHERE id = ?1)", params![id], |r| r.get(0))
+            .map_err(db_err)?;
+        if !exists {
+            return Err("Nie znaleziono tabeli o podanym identyfikatorze.".into());
+        }
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('active_table_id', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![id],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn list_tables(&self) -> Result<Vec<Table>, String> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT id, name, created_at, updated_at FROM tables ORDER BY created_at ASC, rowid ASC")
+            .map_err(db_err)?;
+        let rows = stmt.query_map([], Self::table_from_row).map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(db_err)?);
+        }
+        Ok(out)
+    }
+
+    pub fn create_table(&self, name: &str) -> Result<Table, String> {
+        let name = validate_table_name(name)?;
+        let mut conn = self.lock();
+        let now = now_iso();
+        let table = Table { id: Uuid::new_v4().to_string(), name, created_at: now.clone(), updated_at: now };
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO tables (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![table.id, table.name, table.created_at, table.updated_at],
+        )
+        .map_err(db_err)?;
+        for (position, col) in default_columns().into_iter().enumerate() {
+            tx.execute(
+                "INSERT INTO columns (id, \"key\", label, col_type, position, required, formula, table_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![Uuid::new_v4().to_string(), col.key, col.label, col.col_type.as_str(), position as i64, col.required as i64, col.formula, table.id],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(table)
+    }
+
+    pub fn rename_table(&self, id: &str, name: &str) -> Result<Table, String> {
+        let name = validate_table_name(name)?;
+        let conn = self.lock();
+        let changed = conn
+            .execute("UPDATE tables SET name = ?1, updated_at = ?2 WHERE id = ?3", params![name, now_iso(), id])
+            .map_err(db_err)?;
+        if changed == 0 {
+            return Err("Nie znaleziono tabeli o podanym identyfikatorze.".into());
+        }
+        conn.query_row("SELECT id, name, created_at, updated_at FROM tables WHERE id = ?1", params![id], Self::table_from_row)
+            .map_err(db_err)
+    }
+
+    pub fn delete_table(&self, id: &str) -> Result<(), String> {
+        let mut conn = self.lock();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM tables", [], |r| r.get(0)).map_err(db_err)?;
+        if count <= 1 {
+            return Err("Nie można usunąć jedynej tabeli.".into());
+        }
+        let exists: bool = conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM tables WHERE id = ?1)", params![id], |r| r.get(0))
+            .map_err(db_err)?;
+        if !exists {
+            return Err("Nie znaleziono tabeli o podanym identyfikatorze.".into());
+        }
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute("DELETE FROM signatures WHERE record_id IN (SELECT id FROM records WHERE table_id = ?1)", params![id]).map_err(db_err)?;
+        tx.execute("DELETE FROM records WHERE table_id = ?1", params![id]).map_err(db_err)?;
+        tx.execute("DELETE FROM columns WHERE table_id = ?1", params![id]).map_err(db_err)?;
+        tx.execute("DELETE FROM tables WHERE id = ?1", params![id]).map_err(db_err)?;
+        tx.execute("DELETE FROM settings WHERE key = 'active_table_id' AND value = ?1", params![id]).map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
     // ---------- Kolumny ----------
 
     pub fn list_columns(&self) -> Result<Vec<Column>, String> {
@@ -313,7 +441,7 @@ impl Db {
 
     fn load_columns(conn: &Connection) -> Result<Vec<Column>, String> {
         let mut stmt = conn
-            .prepare("SELECT id, \"key\", label, col_type, position, required, formula FROM columns ORDER BY position ASC, rowid ASC")
+            .prepare("SELECT id, \"key\", label, col_type, position, required, formula, table_id FROM columns ORDER BY position ASC, rowid ASC")
             .map_err(db_err)?;
         let rows = stmt.query_map([], column_from_row).map_err(db_err)?;
         let mut out = Vec::new();
@@ -326,7 +454,7 @@ impl Db {
     pub fn get_column(&self, id: &str) -> Result<Column, String> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id, \"key\", label, col_type, position, required, formula FROM columns WHERE id = ?1",
+            "SELECT id, \"key\", label, col_type, position, required, formula, table_id FROM columns WHERE id = ?1",
             params![id],
             column_from_row,
         )
@@ -345,6 +473,7 @@ impl Db {
         let label = validate_label(label)?;
         let formula = validate_formula(formula)?;
         let conn = self.lock();
+        let table_id = Self::active_table_id_conn(&conn)?;
         let existing_keys: Vec<String> = {
             let mut stmt = conn
                 .prepare("SELECT \"key\" FROM columns")
@@ -380,10 +509,11 @@ impl Db {
             position: next_position,
             required,
             formula,
+            table_id,
         };
         conn.execute(
-            "INSERT INTO columns (id, \"key\", label, col_type, position, required, formula) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![col.id, col.key, col.label, col.col_type.as_str(), col.position, col.required as i64, col.formula],
+            "INSERT INTO columns (id, \"key\", label, col_type, position, required, formula, table_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![col.id, col.key, col.label, col.col_type.as_str(), col.position, col.required as i64, col.formula, col.table_id],
         )
         .map_err(db_err)?;
         Ok(col)
@@ -966,6 +1096,44 @@ fn run_migrations(conn: &mut Connection) -> Result<(), String> {
             .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
     }
+    if version < 3 {
+        // v3: wiele tabel (katalogów) - tables, table_id w records i columns.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").map_err(db_err)?;
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS tables (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             INSERT INTO tables (id, name, created_at, updated_at)
+                 SELECT 'default', 'Opłatek', datetime('now'), datetime('now')
+                 WHERE NOT EXISTS (SELECT 1 FROM tables);
+             ALTER TABLE records ADD COLUMN table_id TEXT NOT NULL DEFAULT 'default';
+             CREATE TABLE columns_v3 (
+                 id TEXT PRIMARY KEY,
+                 \"key\" TEXT NOT NULL,
+                 label TEXT NOT NULL,
+                 col_type TEXT NOT NULL,
+                 position INTEGER NOT NULL,
+                 required INTEGER NOT NULL DEFAULT 0,
+                 formula TEXT,
+                 table_id TEXT NOT NULL DEFAULT 'default',
+                 UNIQUE(table_id, \"key\")
+             );
+             INSERT INTO columns_v3 (id, \"key\", label, col_type, position, required, formula, table_id)
+                 SELECT id, \"key\", label, col_type, position, required, formula, 'default' FROM columns;
+             DROP TABLE columns;
+             ALTER TABLE columns_v3 RENAME TO columns;
+             CREATE INDEX IF NOT EXISTS idx_columns_table ON columns(table_id);
+             CREATE INDEX IF NOT EXISTS idx_records_table ON records(table_id);
+             PRAGMA user_version = 3;
+             COMMIT;",
+        )
+        .map_err(db_err)?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;").map_err(db_err)?;
+    }
     Ok(())
 }
 
@@ -1262,5 +1430,86 @@ mod tests {
             .values
             .get(&doubler.id)
             .is_none());
+    }
+    #[test]
+    fn multiple_tables_crud_and_default_columns() {
+        let db = Db::open_in_memory().unwrap();
+        let default_id = db.active_table_id().unwrap();
+        assert_eq!(db.list_tables().unwrap().len(), 1);
+        let second = db.create_table("Wydanie 2").unwrap();
+        assert_eq!(second.name, "Wydanie 2");
+        assert_eq!(db.list_tables().unwrap().len(), 2);
+        let columns = db.list_columns().unwrap();
+        assert!(columns.iter().any(|c| c.table_id == second.id));
+        db.set_active_table(&second.id).unwrap();
+        assert_eq!(db.active_table_id().unwrap(), second.id);
+        let renamed = db.rename_table(&second.id, "  Nowa nazwa  ").unwrap();
+        assert_eq!(renamed.name, "Nowa nazwa");
+        assert!(db.rename_table(&second.id, "   ").is_err());
+        assert!(db.set_active_table("nieistnieje").is_err());
+        db.set_active_table(&default_id).unwrap();
+        db.delete_table(&second.id).unwrap();
+        assert!(db.delete_table(&default_id).is_err());
+    }
+    #[test]
+    fn migration_v2_to_v3_keeps_existing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stara.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE columns (
+                    id TEXT PRIMARY KEY,
+                    \"key\" TEXT NOT NULL UNIQUE,
+                    label TEXT NOT NULL,
+                    col_type TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    required INTEGER NOT NULL DEFAULT 0,
+                    formula TEXT
+                );
+                CREATE TABLE records (
+                    id TEXT PRIMARY KEY,
+                    values_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE signatures (
+                    id TEXT PRIMARY KEY,
+                    record_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+                    column_id TEXT NOT NULL REFERENCES columns(id) ON DELETE CASCADE,
+                    png_blob BLOB NOT NULL,
+                    signed_at TEXT NOT NULL,
+                    UNIQUE(record_id, column_id)
+                );
+                CREATE TABLE templates (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    page_size TEXT NOT NULL,
+                    blocks_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO columns VALUES ('stara-1', 'imie', 'Imię', 'text', 0, 0, NULL);
+                INSERT INTO records VALUES ('stary-wiersz', '{\"imie\":\"Żaneta\"}', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z');
+                INSERT INTO templates VALUES ('t1', 'Stary szablon', 'a4', '[]', '2026-12-01T10:00:00Z');
+                INSERT INTO settings VALUES ('session_token', 'stary-token');
+                PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let tables = db.list_tables().unwrap();
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].id, "default");
+        assert_eq!(db.active_table_id().unwrap(), "default");
+        assert_eq!(db.session_token().unwrap(), "stary-token");
+        let columns = db.list_columns().unwrap();
+        assert_eq!(columns.len(), 1);
+        assert_eq!(columns[0].key, "imie");
+        assert_eq!(columns[0].table_id, "default");
+        let records = db.list_records().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].values.get("imie"), Some(&json!("Żaneta")));
+        assert_eq!(db.list_templates().unwrap()[0].name, "Stary szablon");
     }
 }

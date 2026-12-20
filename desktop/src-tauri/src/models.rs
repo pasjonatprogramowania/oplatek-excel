@@ -56,6 +56,9 @@ pub struct Column {
     /// Formuła dla kolumn typu \`formula\` (np. \`{{ile}} * 2\` albo \`SUM({{ile}})\`).
     #[serde(default)]
     pub formula: Option<String>,
+    /// Identyfikator tabeli (katalogu), do której należy kolumna.
+    #[serde(default)]
+    pub table_id: String,
 }
 
 /// Zapisany podpis (PNG) w wierszu.
@@ -332,6 +335,7 @@ pub fn default_columns() -> Vec<Column> {
             position: 0,
             required: false,
             formula: None,
+            table_id: String::new(),
         },
         Column {
             id: "nazwisko".into(),
@@ -341,6 +345,7 @@ pub fn default_columns() -> Vec<Column> {
             position: 1,
             required: false,
             formula: None,
+            table_id: String::new(),
         },
         Column {
             id: "ile".into(),
@@ -350,6 +355,7 @@ pub fn default_columns() -> Vec<Column> {
             position: 2,
             required: false,
             formula: None,
+            table_id: String::new(),
         },
         Column {
             id: "kiedy".into(),
@@ -359,6 +365,7 @@ pub fn default_columns() -> Vec<Column> {
             position: 3,
             required: false,
             formula: None,
+            table_id: String::new(),
         },
         Column {
             id: "podpis".into(),
@@ -368,6 +375,7 @@ pub fn default_columns() -> Vec<Column> {
             position: 4,
             required: false,
             formula: None,
+            table_id: String::new(),
         },
     ]
 }
