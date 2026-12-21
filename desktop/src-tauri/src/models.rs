@@ -81,6 +81,9 @@ pub struct Record {
     pub values: Map<String, Value>,
     /// Podpisy: identyfikator kolumny -> informacje o podpisie.
     pub signatures: std::collections::HashMap<String, SignatureInfo>,
+    /// Wiersz oznaczony jako ukończony (pozostaje w tabeli, tylko wyciszony w UI).
+    #[serde(default)]
+    pub done: bool,
     pub created_at: String,
     pub updated_at: String,
 }

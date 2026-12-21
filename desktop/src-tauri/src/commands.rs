@@ -268,6 +268,16 @@ pub async fn delete_record(id: String, state: State<'_, AppState>) -> Result<(),
     state.db.delete_record(&id)
 }
 
+/// Oznacza wiersz jako ukończony lub przywraca go (bez usuwania z tabeli).
+#[tauri::command]
+pub async fn set_record_done(
+    id: String,
+    done: bool,
+    state: State<'_, AppState>,
+) -> Result<Record, String> {
+    state.db.set_record_done(&id, done)
+}
+
 // ---------- Podpisy ----------
 
 #[tauri::command]

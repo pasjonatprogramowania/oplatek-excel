@@ -232,6 +232,15 @@ export function DataTable({
 		}
 	}
 
+	async function toggleDone(record: RecordRow) {
+		try {
+			const updated = await api.setRecordDone(record.id, !record.done);
+			onRecordUpdated(updated);
+		} catch (error) {
+			toast(String(error), "error");
+		}
+	}
+
 	async function clearAllSignatures() {
 		setClearAll(false);
 		try {
@@ -454,14 +463,35 @@ export function DataTable({
 							</tr>
 						)}
 						{visibleRecords.map((record, rowIndex) => (
-							<tr key={record.id} className="group hover:bg-slate-50/60">
+							<tr
+								key={record.id}
+								className={`group hover:bg-slate-50/60 ${record.done ? "opacity-60" : ""}`}
+							>
 								<td className="border-b border-slate-100 px-2 py-1.5 text-xs text-slate-400">
-									{rowIndex + 1}
+									<span className="flex items-center gap-1.5">
+										<input
+											type="checkbox"
+											className="h-3.5 w-3.5 cursor-pointer accent-emerald-600"
+											checked={record.done}
+											title={
+												record.done
+													? "Przywróć wiersz"
+													: "Oznacz jako ukończony"
+											}
+											aria-label={
+												record.done
+													? "Przywróć wiersz"
+													: "Oznacz jako ukończony"
+											}
+											onChange={() => void toggleDone(record)}
+										/>
+										{rowIndex + 1}
+									</span>
 								</td>
 								{columns.map((column) => (
 									<td
 										key={column.id}
-										className="border-b border-slate-100 px-2 py-1.5 align-middle"
+										className={`border-b border-slate-100 px-2 py-1.5 align-middle ${record.done ? "line-through" : ""}`}
 									>
 										<CellEditor
 											column={column}

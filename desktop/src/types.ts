@@ -36,6 +36,8 @@ export interface RecordRow {
 	id: string;
 	values: Record<string, CellValue>;
 	signatures: Record<string, SignatureInfo>;
+	/** Wiersz oznaczony jako ukończony (pozostaje w tabeli, wyciszony w UI). */
+	done: boolean;
 	createdAt: string;
 	updatedAt: string;
 }

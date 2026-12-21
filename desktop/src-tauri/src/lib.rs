@@ -128,6 +128,7 @@ pub fn run() {
             commands::create_record,
             commands::update_record,
             commands::delete_record,
+            commands::set_record_done,
             commands::clear_signature,
             commands::clear_all_signatures,
             commands::list_templates,

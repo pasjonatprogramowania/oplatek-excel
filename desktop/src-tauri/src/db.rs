@@ -702,7 +702,7 @@ impl Db {
     fn load_record(conn: &Connection, id: &str) -> Result<Record, String> {
         let row = conn
             .query_row(
-                "SELECT id, values_json, created_at, updated_at FROM records WHERE id = ?1",
+                "SELECT id, values_json, created_at, updated_at, done FROM records WHERE id = ?1",
                 params![id],
                 |r| {
                     Ok((
@@ -710,6 +710,7 @@ impl Db {
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)? != 0,
                     ))
                 },
             )
@@ -720,6 +721,7 @@ impl Db {
             id: row.0,
             values: parse_values(&row.1)?,
             signatures: Self::load_signatures_for_record(conn, id)?,
+            done: row.4,
             created_at: row.2,
             updated_at: row.3,
         })
@@ -800,7 +802,7 @@ impl Db {
         }
         let mut stmt = conn
             .prepare(
-                "SELECT id, values_json, created_at, updated_at FROM records WHERE table_id = ?1 ORDER BY rowid ASC",
+                "SELECT id, values_json, created_at, updated_at, done FROM records WHERE table_id = ?1 ORDER BY rowid ASC",
             )
             .map_err(db_err)?;
         let rows = stmt
@@ -810,17 +812,19 @@ impl Db {
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)? != 0,
                 ))
             })
             .map_err(db_err)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, values_json, created_at, updated_at) = row.map_err(db_err)?;
+            let (id, values_json, created_at, updated_at, done) = row.map_err(db_err)?;
             let signatures = signatures.remove(&id).unwrap_or_default();
             out.push(Record {
                 id,
                 values: parse_values(&values_json)?,
                 signatures,
+                done,
                 created_at,
                 updated_at,
             });
@@ -936,6 +940,22 @@ impl Db {
             return Err("Nie znaleziono wiersza o podanym identyfikatorze.".into());
         }
         Ok(())
+    }
+
+    /// Oznacza wiersz jako ukończony (lub przywraca) bez usuwania go z tabeli.
+    pub fn set_record_done(&self, id: &str, done: bool) -> Result<Record, String> {
+        let conn = self.lock();
+        let changed = conn
+            .execute(
+                "UPDATE records SET done = ?1, updated_at = ?2 WHERE id = ?3",
+                params![done as i64, now_iso(), id],
+            )
+            .map_err(db_err)?;
+        if changed == 0 {
+            return Err("Nie znaleziono wiersza o podanym identyfikatorze.".into());
+        }
+        drop(conn);
+        self.get_record(id)
     }
 
     // ---------- Podpisy ----------
@@ -1262,6 +1282,27 @@ fn run_migrations(conn: &mut Connection) -> Result<(), String> {
                 .map_err(db_err)?;
         }
         tx.execute_batch("PRAGMA user_version = 5;")
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+    }
+    if version < 6 {
+        // v6: flaga ukończenia wiersza (records.done) - wiersz zostaje w tabeli.
+        let tx = conn.transaction().map_err(db_err)?;
+        // Idempotentnie: poprzedni proces mógł dodać kolumnę i przerwać przed zapisem wersji.
+        let has_done = {
+            let mut stmt = tx.prepare("PRAGMA table_info(records)").map_err(db_err)?;
+            let names = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(db_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            names.iter().any(|name| name == "done")
+        };
+        if !has_done {
+            tx.execute_batch("ALTER TABLE records ADD COLUMN done INTEGER NOT NULL DEFAULT 0;")
+                .map_err(db_err)?;
+        }
+        tx.execute_batch("PRAGMA user_version = 6;")
             .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
     }
@@ -1844,5 +1885,100 @@ mod tests {
             db.list_templates().unwrap()[0].font_family.as_deref(),
             Some("Lato")
         );
+    }
+
+    #[test]
+    fn migration_v6_adds_done_without_losing_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v5.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tables (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE columns (
+                    id TEXT PRIMARY KEY,
+                    \"key\" TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    col_type TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    required INTEGER NOT NULL DEFAULT 0,
+                    formula TEXT,
+                    table_id TEXT NOT NULL DEFAULT 'default',
+                    UNIQUE(table_id, \"key\")
+                );
+                CREATE TABLE records (
+                    id TEXT PRIMARY KEY,
+                    values_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    table_id TEXT NOT NULL DEFAULT 'default'
+                );
+                CREATE TABLE signatures (
+                    id TEXT PRIMARY KEY,
+                    record_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+                    column_id TEXT NOT NULL REFERENCES columns(id) ON DELETE CASCADE,
+                    png_blob BLOB NOT NULL,
+                    signed_at TEXT NOT NULL,
+                    UNIQUE(record_id, column_id)
+                );
+                CREATE TABLE templates (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    page_size TEXT NOT NULL,
+                    blocks_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    margins_json TEXT,
+                    font_family TEXT
+                );
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO tables VALUES ('default', 'Opłatek', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z');
+                INSERT INTO records VALUES ('stary-wiersz', '{\"imie\":\"Żaneta\"}', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z', 'default');
+                PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let records = db.list_records().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].values.get("imie"), Some(&json!("Żaneta")));
+        assert!(!records[0].done);
+        assert!(!db.get_record("stary-wiersz").unwrap().done);
+        // Flaga przeżywa ponowne otwarcie bazy (dane w SQLite).
+        db.set_record_done("stary-wiersz", true).unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert!(db.get_record("stary-wiersz").unwrap().done);
+        let records = db.list_records().unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].done);
+    }
+
+    #[test]
+    fn set_record_done_toggles_flag_and_keeps_record_listed() {
+        let db = Db::open_in_memory().unwrap();
+        let rec = db.create_record(None, false).unwrap();
+        assert!(!rec.done);
+        assert!(!db.list_records().unwrap()[0].done);
+
+        let done = db.set_record_done(&rec.id, true).unwrap();
+        assert_eq!(done.id, rec.id);
+        assert!(done.done);
+        assert!(db.get_record(&rec.id).unwrap().done);
+        let records = db.list_records().unwrap();
+        assert_eq!(records.len(), 1, "ukończony wiersz nadal jest na liście");
+        assert!(records[0].done);
+
+        let restored = db.set_record_done(&rec.id, false).unwrap();
+        assert!(!restored.done);
+        assert!(!db.get_record(&rec.id).unwrap().done);
+        assert_eq!(db.list_records().unwrap().len(), 1);
+        assert!(!db.list_records().unwrap()[0].done);
+
+        assert!(db.set_record_done("nieistnieje", true).is_err());
     }
 }

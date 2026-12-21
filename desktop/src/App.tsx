@@ -3,11 +3,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
 	FileText,
 	Loader2,
-	Moon,
 	Pencil,
 	Plus,
+	Settings,
 	Smartphone,
-	Sun,
 	Table2,
 	Trash2,
 } from "lucide-react";
@@ -24,7 +23,8 @@ import type {
 	TabletStatus,
 	Template,
 } from "./types";
-import { useTheme } from "./theme";
+import { useTheme, useUiScale } from "./theme";
+import { SettingsDialog } from "./components/SettingsDialog";
 
 type View = "table" | "template" | "connection";
 
@@ -46,6 +46,8 @@ const NAV_ITEMS: { id: View; label: string; icon: typeof Table2 }[] = [
 export default function App() {
 	const { toasts, toast, dismiss } = useToasts();
 	const { dark, toggle: toggleTheme } = useTheme();
+	const { scale, setScale } = useUiScale();
+	const [showSettings, setShowSettings] = useState(false);
 	const [view, setView] = useState<View>("table");
 	const [columns, setColumns] = useState<Column[]>([]);
 	const [records, setRecords] = useState<RecordRow[]>([]);
@@ -286,15 +288,10 @@ export default function App() {
 					)}
 					<button
 						className="mt-2 flex w-full items-center justify-between rounded px-2 py-1 hover:bg-slate-100"
-						onClick={toggleTheme}
-						title="Przełącz motyw jasny/ciemny"
+						onClick={() => setShowSettings(true)}
 					>
-						<span>{dark ? "Motyw ciemny" : "Motyw jasny"}</span>
-						{dark ? (
-							<Sun className="h-3.5 w-3.5" />
-						) : (
-							<Moon className="h-3.5 w-3.5" />
-						)}
+						<span>Ustawienia</span>
+						<Settings className="h-3.5 w-3.5" />
 					</button>
 				</div>
 			</aside>
@@ -389,6 +386,16 @@ export default function App() {
 					danger
 					onCancel={() => setTableToDelete(null)}
 					onConfirm={() => void removeTable()}
+				/>
+			)}
+
+			{showSettings && (
+				<SettingsDialog
+					dark={dark}
+					onToggleTheme={toggleTheme}
+					scale={scale}
+					onScaleChange={setScale}
+					onClose={() => setShowSettings(false)}
 				/>
 			)}
 

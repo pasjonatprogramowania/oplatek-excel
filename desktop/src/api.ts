@@ -65,6 +65,8 @@ export const api = {
 	updateRecord: (id: string, values: Record<string, unknown>) =>
 		invoke<RecordRow>("update_record", { id, values }),
 	deleteRecord: (id: string) => invoke<void>("delete_record", { id }),
+	setRecordDone: (id: string, done: boolean) =>
+		invoke<RecordRow>("set_record_done", { id, done }),
 
 	// Podpisy
 	clearSignature: (recordId: string, columnId: string) =>

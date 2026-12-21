@@ -1208,6 +1208,7 @@ mod tests {
             id: "r1".into(),
             values,
             signatures: Default::default(),
+            done: false,
             created_at: String::new(),
             updated_at: String::new(),
         };
